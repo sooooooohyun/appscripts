@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
+  <style>
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#f8fafc;color:#172033;font-family:Pretendard,"Malgun Gothic",sans-serif}
+    .card{width:min(100%,560px);padding:34px 26px;text-align:center;background:#fff;border:1px solid #e2e8f0;border-radius:16px}
+    h1{font-size:24px}.message{color:#475569;line-height:1.6}.button{display:inline-block;margin-top:14px;padding:12px 18px;border-radius:9px;background:#2563eb;color:white;text-decoration:none;font-weight:700}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1><?= title ?></h1>
+    <p class="message"><?= message ?></p>
+    <a class="button" href="<?= homeUrl ?>" target="_top">메인으로</a>
+  </main>
+</body>
+</html>
