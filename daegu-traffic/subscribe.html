@@ -1,75 +1,326 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
-<head>
-  <base target="_top">
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
-  <style>
-    *{box-sizing:border-box}body{margin:0;padding:24px 14px;background:#f8fafc;color:#172033;font-family:Pretendard,"Malgun Gothic",sans-serif}
-    .card{max-width:680px;margin:20px auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:26px}
-    h1{font-size:25px;margin:20px 0}.home{color:#2563eb;text-decoration:none}.field{margin:16px 0}
-    label.title{display:block;font-weight:700;margin-bottom:8px}input[type=email],select{width:100%;padding:11px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}
-    .days{display:flex;gap:7px;flex-wrap:wrap}.days label{cursor:pointer}.days input{position:absolute;opacity:0}
-    .days span{display:inline-block;border:1px solid #cbd5e1;border-radius:8px;padding:9px 12px}.days input:checked+span{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}
-    .check{display:flex;align-items:flex-start;gap:9px;margin:14px 0}.check label{line-height:1.55}.note{font-size:13px;color:#64748b}
-    button{border:0;border-radius:9px;padding:12px 17px;background:#2563eb;color:#fff;font:inherit;font-weight:700;cursor:pointer}
-    #message{margin-top:16px;padding:16px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;line-height:1.5}
-    #message.error{border-color:#fecaca;background:#fef2f2;color:#991b1b}#message h2{margin:0 0 8px;font-size:19px}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <a class="home" href="<?= homeUrl ?>" target="_top">← 메인으로</a>
-    <h1>출퇴근 알림 신청</h1>
-    <form id="subscribeForm">
-      <div class="field"><label class="title" for="email">이메일</label><input id="email" type="email" autocomplete="email" required></div>
-      <div class="field"><span class="title">근무 요일</span><div class="days" data-name="workDays">
-        <? for (var i=0;i<7;i++) { var d=["월","화","수","목","금","토","일"][i]; ?>
-          <label><input type="checkbox" value="<?= d ?>"><span><?= d ?></span></label>
-        <? } ?>
-      </div></div>
-      <div class="field"><label class="title" for="inHour">출근 시</label><select id="inHour"></select></div>
-      <div class="field"><label class="title" for="outHour">퇴근 시</label><select id="outHour"></select></div>
-      <div class="check"><input id="holiday" type="checkbox"><label for="holiday">주말·공휴일에도 받기</label></div>
-      <div class="check"><input id="consent" type="checkbox" required><label for="consent">개인정보 수집·이용에 동의합니다.<br>수집 항목: 이메일·요일·시간 / 이용 목적: 교통 알림 발송 / 보관: 해지 시까지</label></div>
-      <p class="note">시 단위로 선택하며, 선택한 시 안에 도착합니다 (정확한 분은 보장되지 않습니다).</p>
-      <button type="submit">알림 신청하기</button>
-    </form>
-    <div id="message" hidden role="status"><h2 id="messageTitle"></h2><p id="messageText"></p></div>
-  </main>
-  <script>
-    [document.getElementById("inHour"),document.getElementById("outHour")].forEach(function(select){
-      for(var h=0;h<24;h++)select.add(new Option(h+"시",String(h)));
-    });
-    document.getElementById("inHour").value="7";
-    document.getElementById("outHour").value="17";
-    function showMessage(title,message,isError){
-      var box=document.getElementById("message");
-      document.getElementById("messageTitle").textContent=title;
-      document.getElementById("messageText").textContent=message;
-      box.className=isError?"error":"";
-      box.hidden=false;
-    }
-    document.getElementById("subscribeForm").addEventListener("submit",function(event){
-      event.preventDefault();
-      var data={
-        email:document.getElementById("email").value,
-        inHour:Number(document.getElementById("inHour").value),
-        outHour:Number(document.getElementById("outHour").value),
-        holiday:document.getElementById("holiday").checked,
-        consent:document.getElementById("consent").checked,
-        workDays:Array.prototype.map.call(document.querySelectorAll('.days[data-name="workDays"] input:checked'),function(x){return x.value})
-      };
-      google.script.run.withSuccessHandler(function(result){
-        if(!result||!result.message){showMessage("신청 오류","신청 결과를 확인하지 못했습니다. 다시 시도해 주세요.",true);return}
-        var title=result.status==="pending"?"신청 접수":result.status==="already"?"이미 신청됨":result.status==="limit"?"오늘 신청 마감":"신청 오류";
-        showMessage(title,result.message,result.status==="limit");
-        if(result.status==="pending"||result.status==="already")document.getElementById("subscribeForm").hidden=true;
-      }).withFailureHandler(function(error){
-        showMessage("신청 오류",error&&error.message?error.message:"신청 중 오류가 발생했습니다.",true);
-      }).submitSubscribe(data);
-    });
-  </script>
-</body>
+  <head>
+    <base target="_top" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px 14px;
+        background: #f8fafc;
+        color: #172033;
+        font-family: Pretendard, "Malgun Gothic", sans-serif;
+      }
+      .card {
+        max-width: 680px;
+        margin: 20px auto;
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 26px;
+      }
+      h1 {
+        font-size: 25px;
+        margin: 20px 0;
+      }
+      .home {
+        color: #2563eb;
+        text-decoration: none;
+      }
+      .field {
+        margin: 16px 0;
+      }
+      label.title {
+        display: block;
+        font-weight: 700;
+        margin-bottom: 8px;
+      }
+      input[type="email"],
+      select {
+        width: 100%;
+        padding: 11px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        font: inherit;
+      }
+      .days {
+        display: flex;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      .days label {
+        cursor: pointer;
+      }
+      .days input {
+        position: absolute;
+        opacity: 0;
+      }
+      .days span {
+        display: inline-block;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 9px 12px;
+      }
+      .days input:checked + span {
+        background: #dbeafe;
+        border-color: #2563eb;
+        color: #1d4ed8;
+      }
+      .check {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        margin: 14px 0;
+      }
+      .check label {
+        line-height: 1.55;
+      }
+      .note {
+        font-size: 13px;
+        color: #64748b;
+      }
+      button {
+        border: 0;
+        border-radius: 9px;
+        padding: 12px 17px;
+        background: #2563eb;
+        color: #fff;
+        font: inherit;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      #message {
+        margin-top: 16px;
+        padding: 16px;
+        border: 1px solid #bfdbfe;
+        border-radius: 10px;
+        background: #eff6ff;
+        line-height: 1.5;
+      }
+      #message.error {
+        border-color: #fecaca;
+        background: #fef2f2;
+        color: #991b1b;
+      }
+      #message h2 {
+        margin: 0 0 8px;
+        font-size: 19px;
+      }
+      #pageStatus {
+        padding: 10px;
+        margin: 14px 0;
+        border-radius: 8px;
+        background: #eff6ff;
+        color: #1e40af;
+      }
+      #pageStatus.error {
+        background: #fef2f2;
+        color: #991b1b;
+      }
+      .diagnostic {
+        margin-top: 18px;
+        word-break: break-all;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <a class="home" href="<?= homeUrl ?>" target="_top">← 메인으로</a>
+      <h1>출퇴근 알림 신청</h1>
+      <div id="pageStatus" role="status">신청 페이지를 불러오는 중입니다.</div>
+      <form id="subscribeForm">
+        <div class="field">
+          <label class="title" for="email">이메일</label
+          ><input id="email" type="email" autocomplete="email" required />
+        </div>
+        <div class="field">
+          <span class="title">근무 요일</span>
+          <div class="days" data-name="workDays">
+            <? for (var i=0;i<7;i++) { var
+            d=["월","화","수","목","금","토","일"][i]; ?>
+            <label
+              ><input type="checkbox" value="<?= d ?>" /><span
+                ><?= d ?></span
+              ></label
+            >
+            <? } ?>
+          </div>
+        </div>
+        <div class="field">
+          <label class="title" for="inHour">출근 시</label
+          ><select id="inHour"></select>
+        </div>
+        <div class="field">
+          <label class="title" for="outHour">퇴근 시</label
+          ><select id="outHour"></select>
+        </div>
+        <div class="check">
+          <input id="holiday" type="checkbox" /><label for="holiday"
+            >주말·공휴일에도 받기</label
+          >
+        </div>
+        <div class="check">
+          <input id="consent" type="checkbox" required /><label for="consent"
+            >개인정보 수집·이용에 동의합니다.<br />수집 항목: 이메일·요일·시간 /
+            이용 목적: 교통 알림 발송 / 보관: 해지 시까지</label
+          >
+        </div>
+        <p class="note">
+          시 단위로 선택하며, 선택한 시 안에 도착합니다 (정확한 분은 보장되지
+          않습니다).
+        </p>
+        <button type="submit">알림 신청하기</button>
+      </form>
+      <div id="message" hidden role="status">
+        <h2 id="messageTitle"></h2>
+        <p id="messageText"></p>
+      </div>
+      <p class="note diagnostic">
+        페이지 주소:
+        <a href="<?= subscribeUrl ?>" target="_top"><?= subscribeUrl ?></a
+        ><br />
+        웹 앱 배포 주소: <?= webAppUrl ?>
+      </p>
+    </main>
+    <script>
+      var pageTimer = setTimeout(function () {
+        var status = document.getElementById("pageStatus");
+        status.className = "error";
+        status.textContent =
+          "페이지 초기화가 15초 이상 걸리고 있습니다. 새로고침하거나 페이지 주소를 확인해 주세요.";
+      }, 15000);
+      function showMessage(title, message, isError) {
+        var box = document.getElementById("message");
+        document.getElementById("messageTitle").textContent = title;
+        document.getElementById("messageText").textContent = message;
+        box.className = isError ? "error" : "";
+        box.hidden = false;
+      }
+      try {
+        [
+          document.getElementById("inHour"),
+          document.getElementById("outHour"),
+        ].forEach(function (select) {
+          for (var h = 0; h < 24; h++)
+            select.add(new Option(h + "시", String(h)));
+        });
+        document.getElementById("inHour").value = "7";
+        document.getElementById("outHour").value = "17";
+        document.getElementById("pageStatus").hidden = true;
+        clearTimeout(pageTimer);
+        document
+          .getElementById("subscribeForm")
+          .addEventListener("submit", function (event) {
+            event.preventDefault();
+            var form = document.getElementById("subscribeForm");
+            var button = form.querySelector('button[type="submit"]');
+            var completed = false;
+            var requestTimer = setTimeout(function () {
+              if (completed) return;
+              completed = true;
+              button.disabled = false;
+              showMessage(
+                "응답 지연",
+                "신청 서버가 15초 안에 응답하지 않았습니다. 잠시 후 다시 시도해 주세요.",
+                true,
+              );
+            }, 15000);
+            button.disabled = true;
+            showMessage(
+              "신청 중",
+              "신청 내용을 확인하고 있습니다. 잠시만 기다려 주세요.",
+              false,
+            );
+            var data = {
+              email: document.getElementById("email").value,
+              inHour: Number(document.getElementById("inHour").value),
+              outHour: Number(document.getElementById("outHour").value),
+              holiday: document.getElementById("holiday").checked,
+              consent: document.getElementById("consent").checked,
+              workDays: Array.prototype.map.call(
+                document.querySelectorAll(
+                  '.days[data-name="workDays"] input:checked',
+                ),
+                function (x) {
+                  return x.value;
+                },
+              ),
+            };
+            try {
+              google.script.run
+                .withSuccessHandler(function (result) {
+                  if (completed) return;
+                  completed = true;
+                  clearTimeout(requestTimer);
+                  button.disabled = false;
+                  if (!result || !result.message) {
+                    showMessage(
+                      "신청 오류",
+                      "신청 결과를 확인하지 못했습니다. 다시 시도해 주세요.",
+                      true,
+                    );
+                    return;
+                  }
+                  var title =
+                    result.status === "pending"
+                      ? "신청 접수"
+                      : result.status === "already"
+                        ? "이미 신청됨"
+                        : result.status === "limit"
+                          ? "오늘 신청 마감"
+                          : "신청 오류";
+                  showMessage(title, result.message, result.status === "limit");
+                  if (
+                    result.status === "pending" ||
+                    result.status === "already"
+                  )
+                    form.hidden = true;
+                })
+                .withFailureHandler(function (error) {
+                  if (completed) return;
+                  completed = true;
+                  clearTimeout(requestTimer);
+                  button.disabled = false;
+                  showMessage(
+                    "신청 오류",
+                    error && error.message
+                      ? error.message
+                      : "신청 중 오류가 발생했습니다.",
+                    true,
+                  );
+                })
+                .submitSubscribe(data);
+            } catch (error) {
+              completed = true;
+              clearTimeout(requestTimer);
+              button.disabled = false;
+              showMessage(
+                "신청 오류",
+                error && error.message ? error.message : String(error),
+                true,
+              );
+            }
+          });
+      } catch (error) {
+        clearTimeout(pageTimer);
+        var status = document.getElementById("pageStatus");
+        status.className = "error";
+        status.textContent =
+          "신청 페이지를 초기화하지 못했습니다: " +
+          (error.message || String(error));
+      }
+    </script>
+  </body>
 </html>

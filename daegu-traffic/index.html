@@ -1,263 +1,836 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
-<head>
-  <base target="_top">
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
-  <style>
-    :root{--red:#dc2626;--orange:#ea580c;--blue:#2563eb;--purple:#7c3aed;--ink:#172033;--muted:#64748b}
-    *{box-sizing:border-box}body{margin:0;font-family:Pretendard,"Malgun Gothic",sans-serif;color:var(--ink);background:#f8fafc}
-    header{position:sticky;top:0;z-index:10;background:#fff;border-bottom:1px solid #e2e8f0}
-    .top{max-width:1100px;margin:auto;height:64px;padding:0 16px;display:flex;align-items:center;justify-content:space-between}
-    .brand{font-weight:800;text-decoration:none;color:var(--ink)}nav{display:flex;gap:14px}
-    nav a{font-size:13px;text-decoration:none;color:#475569}.btn{border:0;border-radius:9px;padding:11px 15px;background:var(--blue);color:#fff;text-decoration:none;font-weight:700;cursor:pointer}
-    main{max-width:1100px;margin:auto;padding:24px 16px 48px}section{scroll-margin-top:82px;margin-bottom:18px;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px}
-    h1,h2,h3,p{margin-top:0}.title{display:flex;justify-content:space-between;align-items:center}.time{color:var(--muted);font-size:12px}
-    .traffic{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.item,.law,.caution{padding:12px;border-radius:10px;background:#f8fafc;border:1px solid #edf2f7}
-    .badge{display:inline-block;padding:3px 8px;border-radius:999px;font-size:12px;font-weight:800;background:#fff1f2;color:var(--red);margin-right:6px}
-    .orange{background:#fff7ed;color:var(--orange)}.blue{background:#eff6ff;color:var(--blue)}.purple{background:#f5f3ff;color:var(--purple)}
-    .news-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.card{border-top:3px solid var(--red);padding:14px;border-radius:10px;background:#fff;border:1px solid #fee2e2}
-    .card a,.item a,.law a,.caution a{color:inherit;text-decoration:none}.card a:hover{text-decoration:underline}
-    .empty{color:var(--muted);padding:18px;text-align:center}.caution-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-    .law-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.error{padding:12px;border:1px solid #fecaca;border-radius:9px;background:#fef2f2;color:#991b1b;white-space:pre-wrap}
-    .analysis-card{padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;margin:8px 0}
-    .personal-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;margin:12px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px}
-    .personal-controls select{padding:7px;border:1px solid #cbd5e1;border-radius:7px;background:#fff}
-    .days{display:flex;gap:5px;flex-wrap:wrap}.days label{cursor:pointer}.days input{position:absolute;opacity:0}
-    .days span{display:inline-block;padding:6px 9px;border:1px solid #cbd5e1;border-radius:7px}
-    .days input:checked+span{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}
-    .date-chip{display:inline-block;padding:5px 9px;border-radius:999px;background:#eff6ff;color:#1d4ed8;font-size:12px;font-weight:800}
-    .source-links{display:flex;gap:8px;flex-wrap:wrap;font-size:12px}
-    .source-links a{color:#2563eb}
-    .loading-card{min-height:110px;padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff}
-    .loading-title{display:flex;align-items:center;gap:9px;margin-bottom:12px;color:#475569;font-size:14px}
-    .spinner{width:17px;height:17px;border:2px solid #cbd5e1;border-top-color:#2563eb;border-radius:50%;animation:spin .8s linear infinite;flex:none}
-    .skeleton{height:10px;margin:9px 0;border-radius:6px;background:linear-gradient(90deg,#eef2f7 25%,#dfe6ee 50%,#eef2f7 75%);background-size:200% 100%;animation:pulse 1.4s ease infinite}
-    .skeleton.short{width:58%}.skeleton.medium{width:78%}
-    @keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{to{background-position:-200% 0}}
-    #slowNotice{margin:0 16px 16px;padding:12px;border:1px solid #fed7aa;border-radius:9px;background:#fff7ed;color:#9a3412}
-    footer{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-top:24px}
-    @media(max-width:700px){nav{display:none}.news-grid{grid-template-columns:repeat(2,1fr)}.caution-grid,.traffic,.law-grid{grid-template-columns:1fr}.top{height:58px}}
-  </style>
-</head>
-<body>
-  <header><div class="top">
-    <a class="brand" href="<?= webAppUrl ?>" target="_top">대구 출퇴근 교통 알리미</a>
-    <nav>
-      <a href="#traffic" target="_self" data-section="traffic">지금의 교통상황</a>
-      <a href="#news" target="_self" data-section="news">대구시 교통사고</a>
-      <a href="#events" target="_self" data-section="events">주의사항</a>
-      <a href="#laws" target="_self" data-section="laws">교통법 변경</a>
-    </nav>
-    <a class="btn" href="<?= subscribeUrl ?>" target="_top">알림 신청 →</a>
-  </div></header>
-  <main>
-    <div id="loadError" class="error" role="alert" hidden></div>
-    <section id="traffic"><div class="title"><h2>① 지금의 교통상황</h2><span class="time" id="collected"></span></div><div class="traffic" id="trafficGrid"><div class="loading-card" role="status"><div class="loading-title"><span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만 기다려 주세요 (최대 10초)</div><div class="skeleton"></div><div class="skeleton medium"></div><div class="skeleton short"></div></div></div></section>
-    <section id="news"><div class="title"><h2>② 대구시 교통사고 (오늘)</h2></div><div class="news-grid" id="newsGrid"><div class="loading-card" role="status"><div class="loading-title"><span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만 기다려 주세요 (최대 10초)</div><div class="skeleton"></div><div class="skeleton medium"></div></div></div></section>
-    <section id="events"><div class="title"><h2>③ 주의사항 (3주 이내)</h2></div>
-      <div id="personalControls" class="personal-controls"><strong>내 출근 요일 보기</strong>
-        <div class="days" id="workDays">
-          <label><input type="checkbox" value="월"><span>월</span></label><label><input type="checkbox" value="화"><span>화</span></label>
-          <label><input type="checkbox" value="수"><span>수</span></label><label><input type="checkbox" value="목"><span>목</span></label>
-          <label><input type="checkbox" value="금"><span>금</span></label><label><input type="checkbox" value="토"><span>토</span></label>
-          <label><input type="checkbox" value="일"><span>일</span></label>
-        </div>
-        <label>출근 시 <select id="personalInHour"></select></label>
-        <label>퇴근 시 <select id="personalOutHour"></select></label>
-        <button class="btn" type="button" id="savePersonal">저장</button>
-      </div>
-      <div id="personalEvents" hidden><h3>내 출퇴근에 영향 있는 일정</h3><div id="personalEventGrid"></div></div>
-      <div class="caution-grid" id="eventGrid"><div class="loading-card" role="status"><div class="loading-title"><span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만 기다려 주세요 (최대 10초)</div><div class="skeleton"></div><div class="skeleton medium"></div></div></div>
-      <div id="needsConfirmation"></div><div id="upcoming" style="margin-top:12px"></div></section>
-    <section id="laws"><div class="title"><h2>④ 최근에 교통법이 바뀌었어요</h2></div><div class="law-grid" id="lawGrid"><div class="loading-card" role="status"><div class="loading-title"><span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만 기다려 주세요 (최대 10초)</div><div class="skeleton"></div><div class="skeleton short"></div></div></div></section>
-    <section id="quote" hidden><div class="title"><h2>오늘의 행운 글귀</h2></div><p id="quoteText"></p><div class="time" id="quoteSource"></div></section>
-    <div id="slowNotice" hidden>응답이 늦어지고 있습니다. 새로고침 해주세요. <button class="btn" type="button" onclick="loadData()">새로고침</button></div>
-    <footer><span>수집 시점 기준 정보이며 실시간이 아닙니다.</span><span id="finalUpdate"></span><button class="btn" id="refresh" type="button">최신 정보 수집</button></footer>
-  </main>
-  <script>
-    function esc(v){return String(v||"").replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
-    function date(v){return v?String(v).substring(0,10):""}
-    var slowTimer=null;
-    function clearLoadingTimer(){
-      if(slowTimer)clearTimeout(slowTimer);
-      slowTimer=null;
-      document.getElementById("slowNotice").hidden=true;
-    }
-    function showFailure(error){
-      clearLoadingTimer();
-      var detail=error&&error.message?error.message:String(error||"알 수 없는 오류");
-      document.getElementById("loadError").textContent="불러오지 못했습니다. 새로고침 해주세요.\n오류: "+detail;
-      document.getElementById("loadError").hidden=false;
-      ["traffic","news","events","laws"].forEach(function(id){setSectionVisible(id,true)});
-      ["trafficGrid","newsGrid","eventGrid","lawGrid"].forEach(function(id){
-        document.getElementById(id).innerHTML='<div class="empty">불러오지 못했습니다. 새로고침 해주세요.</div>';
-      });
-    }
-    function setSectionVisible(id,visible){
-      document.getElementById(id).hidden=!visible;
-      var link=document.querySelector('nav a[data-section="'+id+'"]');
-      if(link)link.hidden=!visible;
-    }
-    var currentPrefs={workDays:["월","화","수","목","금"],inHour:"7",outHour:"17"};
-    var currentData=null;
-    function loadPrefs(){
-      try{
-        var saved=JSON.parse(localStorage.getItem("daeguTrafficCommute")||"null");
-        if(saved&&Array.isArray(saved.workDays)){
-          var allowed=["월","화","수","목","금","토","일"];
-          currentPrefs={
-            workDays:saved.workDays.filter(function(day){return allowed.indexOf(day)>=0}),
-            inHour:Number(saved.inHour)>=0&&Number(saved.inHour)<=23?String(Number(saved.inHour)):"7",
-            outHour:Number(saved.outHour)>=0&&Number(saved.outHour)<=23?String(Number(saved.outHour)):"17"
-          };
+  <head>
+    <base target="_top" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css"
+    />
+    <style>
+      :root {
+        --red: #dc2626;
+        --orange: #ea580c;
+        --blue: #2563eb;
+        --purple: #7c3aed;
+        --ink: #172033;
+        --muted: #64748b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: Pretendard, "Malgun Gothic", sans-serif;
+        color: var(--ink);
+        background: #f8fafc;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: #fff;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .top {
+        max-width: 1100px;
+        margin: auto;
+        height: 64px;
+        padding: 0 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .brand {
+        font-weight: 800;
+        text-decoration: none;
+        color: var(--ink);
+      }
+      nav {
+        display: flex;
+        gap: 14px;
+      }
+      nav a {
+        font-size: 13px;
+        text-decoration: none;
+        color: #475569;
+      }
+      .btn {
+        border: 0;
+        border-radius: 9px;
+        padding: 11px 15px;
+        background: var(--blue);
+        color: #fff;
+        text-decoration: none;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      main {
+        max-width: 1100px;
+        margin: auto;
+        padding: 24px 16px 48px;
+      }
+      section {
+        scroll-margin-top: 82px;
+        margin-bottom: 18px;
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 18px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin-top: 0;
+      }
+      .title {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .time {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .traffic {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+      }
+      .item,
+      .law,
+      .caution {
+        padding: 12px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid #edf2f7;
+      }
+      .badge {
+        display: inline-block;
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 800;
+        background: #fff1f2;
+        color: var(--red);
+        margin-right: 6px;
+      }
+      .orange {
+        background: #fff7ed;
+        color: var(--orange);
+      }
+      .blue {
+        background: #eff6ff;
+        color: var(--blue);
+      }
+      .purple {
+        background: #f5f3ff;
+        color: var(--purple);
+      }
+      .news-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 10px;
+      }
+      .card {
+        border-top: 3px solid var(--red);
+        padding: 14px;
+        border-radius: 10px;
+        background: #fff;
+        border: 1px solid #fee2e2;
+      }
+      .card a,
+      .item a,
+      .law a,
+      .caution a {
+        color: inherit;
+        text-decoration: none;
+      }
+      .card a:hover {
+        text-decoration: underline;
+      }
+      .empty {
+        color: var(--muted);
+        padding: 18px;
+        text-align: center;
+      }
+      .caution-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 10px;
+      }
+      .law-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+      }
+      .error {
+        padding: 12px;
+        border: 1px solid #fecaca;
+        border-radius: 9px;
+        background: #fef2f2;
+        color: #991b1b;
+        white-space: pre-wrap;
+      }
+      .analysis-card {
+        padding: 14px;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        background: #fff;
+        margin: 8px 0;
+      }
+      .personal-controls {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 12px;
+        margin: 12px 0;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+      }
+      .personal-controls select {
+        padding: 7px;
+        border: 1px solid #cbd5e1;
+        border-radius: 7px;
+        background: #fff;
+      }
+      .days {
+        display: flex;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+      .days label {
+        cursor: pointer;
+      }
+      .days input {
+        position: absolute;
+        opacity: 0;
+      }
+      .days span {
+        display: inline-block;
+        padding: 6px 9px;
+        border: 1px solid #cbd5e1;
+        border-radius: 7px;
+      }
+      .days input:checked + span {
+        background: #dbeafe;
+        border-color: #2563eb;
+        color: #1d4ed8;
+      }
+      .date-chip {
+        display: inline-block;
+        padding: 5px 9px;
+        border-radius: 999px;
+        background: #eff6ff;
+        color: #1d4ed8;
+        font-size: 12px;
+        font-weight: 800;
+      }
+      .source-links {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 12px;
+      }
+      .source-links a {
+        color: #2563eb;
+      }
+      .loading-card {
+        min-height: 110px;
+        padding: 14px;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        background: #fff;
+      }
+      .loading-title {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin-bottom: 12px;
+        color: #475569;
+        font-size: 14px;
+      }
+      .spinner {
+        width: 17px;
+        height: 17px;
+        border: 2px solid #cbd5e1;
+        border-top-color: #2563eb;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+        flex: none;
+      }
+      .skeleton {
+        height: 10px;
+        margin: 9px 0;
+        border-radius: 6px;
+        background: linear-gradient(
+          90deg,
+          #eef2f7 25%,
+          #dfe6ee 50%,
+          #eef2f7 75%
+        );
+        background-size: 200% 100%;
+        animation: pulse 1.4s ease infinite;
+      }
+      .skeleton.short {
+        width: 58%;
+      }
+      .skeleton.medium {
+        width: 78%;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
         }
-      }catch(e){console.warn("출퇴근 설정을 읽지 못했습니다",e)}
-      document.querySelectorAll("#workDays input").forEach(function(input){
-        input.checked=currentPrefs.workDays.indexOf(input.value)>=0;
-      });
-      [["personalInHour",currentPrefs.inHour],["personalOutHour",currentPrefs.outHour]].forEach(function(item){
-        var select=document.getElementById(item[0]);
-        if(!select.options.length)for(var h=0;h<24;h++)select.add(new Option(h+"시",String(h)));
-        select.value=String(item[1]);
-      });
-    }
-    function savePrefs(){
-      currentPrefs={
-        workDays:Array.prototype.map.call(document.querySelectorAll("#workDays input:checked"),function(x){return x.value}),
-        inHour:document.getElementById("personalInHour").value,
-        outHour:document.getElementById("personalOutHour").value
+      }
+      @keyframes pulse {
+        to {
+          background-position: -200% 0;
+        }
+      }
+      #slowNotice {
+        margin: 0 16px 16px;
+        padding: 12px;
+        border: 1px solid #fed7aa;
+        border-radius: 9px;
+        background: #fff7ed;
+        color: #9a3412;
+      }
+      footer {
+        display: flex;
+        justify-content: space-between;
+        color: var(--muted);
+        font-size: 12px;
+        margin-top: 24px;
+      }
+      @media (max-width: 700px) {
+        nav {
+          display: none;
+        }
+        .news-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .caution-grid,
+        .traffic,
+        .law-grid {
+          grid-template-columns: 1fr;
+        }
+        .top {
+          height: 58px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="top">
+        <a class="brand" href="<?= webAppUrl ?>" target="_top"
+          >대구 출퇴근 교통 알리미</a
+        >
+        <nav>
+          <a href="#traffic" target="_self" data-section="traffic"
+            >지금의 교통상황·예정 통제</a
+          >
+          <a href="#news" target="_self" data-section="news">대구시 교통사고</a>
+          <a href="#events" target="_self" data-section="events">주의사항</a>
+          <a href="#laws" target="_self" data-section="laws">교통법 변경</a>
+        </nav>
+        <a class="btn" href="<?= subscribeUrl ?>" target="_top">알림 신청 →</a>
+      </div>
+    </header>
+    <main>
+      <div id="loadError" class="error" role="alert" hidden></div>
+      <section id="traffic">
+        <div class="title">
+          <h2>① 지금의 교통상황 · 예정 통제</h2>
+          <span class="time" id="collected"></span>
+        </div>
+        <div class="traffic" id="trafficGrid">
+          <div class="loading-card" role="status">
+            <div class="loading-title">
+              <span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만
+              기다려 주세요 (최대 10초)
+            </div>
+            <div class="skeleton"></div>
+            <div class="skeleton medium"></div>
+            <div class="skeleton short"></div>
+          </div>
+        </div>
+      </section>
+      <section id="news">
+        <div class="title"><h2>② 대구시 교통사고 (오늘)</h2></div>
+        <div class="news-grid" id="newsGrid">
+          <div class="loading-card" role="status">
+            <div class="loading-title">
+              <span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만
+              기다려 주세요 (최대 10초)
+            </div>
+            <div class="skeleton"></div>
+            <div class="skeleton medium"></div>
+          </div>
+        </div>
+      </section>
+      <section id="events">
+        <div class="title"><h2>③ 주의사항 (3주 이내)</h2></div>
+        <div id="personalControls" class="personal-controls">
+          <strong>내 출근 요일 보기</strong>
+          <div class="days" id="workDays">
+            <label><input type="checkbox" value="월" /><span>월</span></label
+            ><label><input type="checkbox" value="화" /><span>화</span></label>
+            <label><input type="checkbox" value="수" /><span>수</span></label
+            ><label><input type="checkbox" value="목" /><span>목</span></label>
+            <label><input type="checkbox" value="금" /><span>금</span></label
+            ><label><input type="checkbox" value="토" /><span>토</span></label>
+            <label><input type="checkbox" value="일" /><span>일</span></label>
+          </div>
+          <label
+            >출근 시
+            <select id="personalInHour"></select
+          ></label>
+          <label
+            >퇴근 시
+            <select id="personalOutHour"></select
+          ></label>
+          <button class="btn" type="button" id="savePersonal">저장</button>
+        </div>
+        <div id="personalEvents" hidden>
+          <h3>내 출퇴근에 영향 있는 일정</h3>
+          <div id="personalEventGrid"></div>
+        </div>
+        <div class="caution-grid" id="eventGrid">
+          <div class="loading-card" role="status">
+            <div class="loading-title">
+              <span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만
+              기다려 주세요 (최대 10초)
+            </div>
+            <div class="skeleton"></div>
+            <div class="skeleton medium"></div>
+          </div>
+        </div>
+        <div id="needsConfirmation"></div>
+        <div id="upcoming" style="margin-top: 12px"></div>
+      </section>
+      <section id="laws">
+        <div class="title"><h2>④ 최근에 교통법이 바뀌었어요</h2></div>
+        <div class="law-grid" id="lawGrid">
+          <div class="loading-card" role="status">
+            <div class="loading-title">
+              <span class="spinner"></span>교통 정보를 불러오는 중입니다. 잠시만
+              기다려 주세요 (최대 10초)
+            </div>
+            <div class="skeleton"></div>
+            <div class="skeleton short"></div>
+          </div>
+        </div>
+      </section>
+      <section id="quote" hidden>
+        <div class="title"><h2>오늘의 행운 글귀</h2></div>
+        <p id="quoteText"></p>
+        <div class="time" id="quoteSource"></div>
+      </section>
+      <div id="slowNotice" hidden>
+        응답이 늦어지고 있습니다. 새로고침 해주세요.
+        <button class="btn" type="button" onclick="loadData()">새로고침</button>
+      </div>
+      <footer>
+        <span>수집 시점 기준 정보이며 실시간이 아닙니다.</span
+        ><span id="finalUpdate"></span
+        ><button class="btn" id="refresh" type="button">최신 정보 수집</button>
+      </footer>
+    </main>
+    <script>
+      function esc(v) {
+        return String(v || "").replace(/[&<>"']/g, function (c) {
+          return {
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;",
+          }[c];
+        });
+      }
+      function date(v) {
+        return v ? String(v).substring(0, 10) : "";
+      }
+      var slowTimer = null;
+      function clearLoadingTimer() {
+        if (slowTimer) clearTimeout(slowTimer);
+        slowTimer = null;
+        document.getElementById("slowNotice").hidden = true;
+      }
+      function showFailure(error) {
+        clearLoadingTimer();
+        var detail =
+          error && error.message
+            ? error.message
+            : String(error || "알 수 없는 오류");
+        document.getElementById("loadError").textContent =
+          "불러오지 못했습니다. 새로고침 해주세요.\n오류: " + detail;
+        document.getElementById("loadError").hidden = false;
+        ["traffic", "news", "events", "laws"].forEach(function (id) {
+          setSectionVisible(id, true);
+        });
+        ["trafficGrid", "newsGrid", "eventGrid", "lawGrid"].forEach(
+          function (id) {
+            document.getElementById(id).innerHTML =
+              '<div class="empty">불러오지 못했습니다. 새로고침 해주세요.</div>';
+          },
+        );
+      }
+      function setSectionVisible(id, visible) {
+        document.getElementById(id).hidden = !visible;
+        var link = document.querySelector('nav a[data-section="' + id + '"]');
+        if (link) link.hidden = !visible;
+      }
+      var currentPrefs = {
+        workDays: ["월", "화", "수", "목", "금"],
+        inHour: "7",
+        outHour: "17",
       };
-      try{localStorage.setItem("daeguTrafficCommute",JSON.stringify(currentPrefs))}
-      catch(e){console.warn("출퇴근 설정을 저장하지 못했습니다",e)}
-      if(currentData)renderPersonalEvents(currentData);
-    }
-    function weekdayForKst(value){
-      var p=String(value||"").split("-");
-      return p.length===3?["일","월","화","수","목","금","토"][new Date(Date.UTC(+p[0],+p[1]-1,+p[2])).getUTCDay()]:"";
-    }
-    function commuteBand(value){
-      var m=String(value||"").match(/(\d{1,2})(?::(\d{2}))?\s*(?:~|-|–|－)\s*(\d{1,2})(?::(\d{2}))?/);
-      return m?{start:+m[1]*60+ +(m[2]||0),end:+m[3]*60+ +(m[4]||0)}:null;
-    }
-    function shiftBand(band,hour){
-      if(!band)return null;
-      var shift=Number(hour)-Math.floor(band.start/60);
-      return {start:band.start+shift*60,end:band.end+shift*60};
-    }
-    function overlaps(startValue,endValue,band){
-      if(!band||!startValue)return false;
-      var a=String(startValue).match(/^(\d{2}):(\d{2})$/);
-      if(!a)return false;
-      var start=+a[1]*60+ +a[2];
-      if(!endValue)return start>=band.start&&start<=band.end;
-      var b=String(endValue).match(/^(\d{2}):(\d{2})$/);
-      if(!b)return false;
-      var end=+b[1]*60+ +b[2];
-      return start<=band.end&&end>=band.start;
-    }
-    function sourceLinks(item){
-      var links=item.links&&item.links.length?item.links:(item.link?[item.link]:[]);
-      return links.map(function(url,i){return '<a href="'+esc(url)+'" target="_blank" rel="noopener">출처 '+(i+1)+' ↗</a>'}).join(" ");
-    }
-    function analysisCard(item,kind){
-      var type=item.type||kind||"정보";
-      var badge=type==="사고"?"":type==="공사"||type==="통제"?" orange":type==="행사"||type==="집회"?" blue":" purple";
-      var confidence=item.confidence==="하"?" · 예상":"";
-      var when=[item.date,item.time].filter(Boolean).join(" ");
-      var where=[item.road,item.section].filter(Boolean).join(" · ");
-      var why=[type,item.impact].filter(Boolean).join(" · ");
-      return '<article class="analysis-card"><span class="badge'+badge+'">'+esc(type)+esc(confidence)+'</span>'+
-        '<h3>'+esc(item.summary||item.text||item.message||item.name||"")+'</h3>'+
-        (item.workdayLabel?'<p><b>'+esc(item.workdayLabel)+'</b></p>':"")+
-        '<p><b>언제</b> '+esc(when||"확인 필요")+'　<b>어디</b> '+esc(where||"확인 필요")+
-        '　<b>왜/영향</b> '+esc(why||"확인 필요")+'</p>'+
-        (item.evidence?'<p class="time">근거: '+esc(item.evidence)+'</p>':"")+
-        '<div class="source-links">'+sourceLinks(item)+'</div></article>';
-    }
-    function renderPersonalEvents(data){
-      var box=document.getElementById("personalEvents"),grid=document.getElementById("personalEventGrid");
-      var inBand=shiftBand(commuteBand(data.commute&&data.commute.in||"07~09"),currentPrefs.inHour);
-      var outBand=shiftBand(commuteBand(data.commute&&data.commute.out||"17~19"),currentPrefs.outHour);
-      var matches=(data.events||[]).filter(function(event){
-        if(currentPrefs.workDays.indexOf(weekdayForKst(event.date))<0)return false;
-        return overlaps(event.dailyStart,event.dailyEnd,inBand)||overlaps(event.dailyStart,event.dailyEnd,outBand);
+      var currentData = null;
+      function loadPrefs() {
+        try {
+          var saved = JSON.parse(
+            localStorage.getItem("daeguTrafficCommute") || "null",
+          );
+          if (saved && Array.isArray(saved.workDays)) {
+            var allowed = ["월", "화", "수", "목", "금", "토", "일"];
+            currentPrefs = {
+              workDays: saved.workDays.filter(function (day) {
+                return allowed.indexOf(day) >= 0;
+              }),
+              inHour:
+                Number(saved.inHour) >= 0 && Number(saved.inHour) <= 23
+                  ? String(Number(saved.inHour))
+                  : "7",
+              outHour:
+                Number(saved.outHour) >= 0 && Number(saved.outHour) <= 23
+                  ? String(Number(saved.outHour))
+                  : "17",
+            };
+          }
+        } catch (e) {
+          console.warn("출퇴근 설정을 읽지 못했습니다", e);
+        }
+        document.querySelectorAll("#workDays input").forEach(function (input) {
+          input.checked = currentPrefs.workDays.indexOf(input.value) >= 0;
+        });
+        [
+          ["personalInHour", currentPrefs.inHour],
+          ["personalOutHour", currentPrefs.outHour],
+        ].forEach(function (item) {
+          var select = document.getElementById(item[0]);
+          if (!select.options.length)
+            for (var h = 0; h < 24; h++)
+              select.add(new Option(h + "시", String(h)));
+          select.value = String(item[1]);
+        });
+      }
+      function savePrefs() {
+        currentPrefs = {
+          workDays: Array.prototype.map.call(
+            document.querySelectorAll("#workDays input:checked"),
+            function (x) {
+              return x.value;
+            },
+          ),
+          inHour: document.getElementById("personalInHour").value,
+          outHour: document.getElementById("personalOutHour").value,
+        };
+        try {
+          localStorage.setItem(
+            "daeguTrafficCommute",
+            JSON.stringify(currentPrefs),
+          );
+        } catch (e) {
+          console.warn("출퇴근 설정을 저장하지 못했습니다", e);
+        }
+        if (currentData) renderPersonalEvents(currentData);
+      }
+      function weekdayForKst(value) {
+        var p = String(value || "").split("-");
+        return p.length === 3
+          ? ["일", "월", "화", "수", "목", "금", "토"][
+              new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])).getUTCDay()
+            ]
+          : "";
+      }
+      function commuteBand(value) {
+        var m = String(value || "").match(
+          /(\d{1,2})(?::(\d{2}))?\s*(?:~|-|–|－)\s*(\d{1,2})(?::(\d{2}))?/,
+        );
+        return m
+          ? { start: +m[1] * 60 + +(m[2] || 0), end: +m[3] * 60 + +(m[4] || 0) }
+          : null;
+      }
+      function shiftBand(band, hour) {
+        if (!band) return null;
+        var shift = Number(hour) - Math.floor(band.start / 60);
+        return { start: band.start + shift * 60, end: band.end + shift * 60 };
+      }
+      function overlaps(startValue, endValue, band) {
+        if (!band || !startValue) return false;
+        var a = String(startValue).match(/^(\d{2}):(\d{2})$/);
+        if (!a) return false;
+        var start = +a[1] * 60 + +a[2];
+        if (!endValue) return start >= band.start && start <= band.end;
+        var b = String(endValue).match(/^(\d{2}):(\d{2})$/);
+        if (!b) return false;
+        var end = +b[1] * 60 + +b[2];
+        return start <= band.end && end >= band.start;
+      }
+      function sourceLinks(item) {
+        var links =
+          item.links && item.links.length
+            ? item.links
+            : item.link
+              ? [item.link]
+              : [];
+        return links
+          .map(function (url, i) {
+            return (
+              '<a href="' +
+              esc(url) +
+              '" target="_blank" rel="noopener">출처 ' +
+              (i + 1) +
+              " ↗</a>"
+            );
+          })
+          .join(" ");
+      }
+      function analysisCard(item, kind) {
+        var type = item.type || kind || "정보";
+        var badge =
+          type === "사고"
+            ? ""
+            : type === "공사" || type === "통제"
+              ? " orange"
+              : type === "행사" || type === "집회"
+                ? " blue"
+                : " purple";
+        var confidence = item.confidence === "하" ? " · 예상" : "";
+        var when = [item.date, item.time].filter(Boolean).join(" ");
+        var where = [item.road, item.section].filter(Boolean).join(" · ");
+        var why = [type, item.impact].filter(Boolean).join(" · ");
+        var scheduleStatus =
+          item.status === "진행중"
+            ? "<p><b>" + esc(item.periodLabel || "진행중") + "</b></p>"
+            : "";
+        return (
+          '<article class="analysis-card"><span class="badge' +
+          badge +
+          '">' +
+          esc(type) +
+          esc(confidence) +
+          "</span>" +
+          "<h3>" +
+          esc(item.summary || item.text || item.message || item.name || "") +
+          "</h3>" +
+          scheduleStatus +
+          (item.workdayLabel
+            ? "<p><b>" + esc(item.workdayLabel) + "</b></p>"
+            : "") +
+          "<p><b>언제</b> " +
+          esc(when || "확인 필요") +
+          "　<b>어디</b> " +
+          esc(where || "확인 필요") +
+          "　<b>왜/영향</b> " +
+          esc(why || "확인 필요") +
+          "</p>" +
+          (item.evidence
+            ? '<p class="time">근거: ' + esc(item.evidence) + "</p>"
+            : "") +
+          '<div class="source-links">' +
+          sourceLinks(item) +
+          "</div></article>"
+        );
+      }
+      function renderPersonalEvents(data) {
+        var box = document.getElementById("personalEvents"),
+          grid = document.getElementById("personalEventGrid");
+        var inBand = shiftBand(
+          commuteBand((data.commute && data.commute.in) || "07~09"),
+          currentPrefs.inHour,
+        );
+        var outBand = shiftBand(
+          commuteBand((data.commute && data.commute.out) || "17~19"),
+          currentPrefs.outHour,
+        );
+        var matches = (data.events || []).filter(function (event) {
+          if (currentPrefs.workDays.indexOf(weekdayForKst(event.date)) < 0)
+            return false;
+          return (
+            overlaps(event.dailyStart, event.dailyEnd, inBand) ||
+            overlaps(event.dailyStart, event.dailyEnd, outBand)
+          );
+        });
+        box.hidden = false;
+        grid.innerHTML = matches.length
+          ? matches
+              .map(function (event) {
+                var parts = event.date.split("-");
+                var label =
+                  +parts[1] +
+                  "/" +
+                  +parts[2] +
+                  " " +
+                  weekdayForKst(event.date) +
+                  " 근무일";
+                return analysisCard(
+                  Object.assign({}, event, { workdayLabel: label }),
+                  "일정",
+                );
+              })
+              .join("")
+          : '<div class="empty">선택한 근무 요일·출퇴근 시간대와 겹치는 일정이 없습니다</div>';
+      }
+      function renderTimeline(events) {
+        var groups = {};
+        events.forEach(function (event) {
+          (groups[event.date] || (groups[event.date] = [])).push(event);
+        });
+        var dates = Object.keys(groups).sort();
+        if (!dates.length)
+          return '<div class="empty">3주 이내 예정된 일정이 없습니다</div>';
+        return dates
+          .map(function (day) {
+            var item = groups[day][0],
+              p = day.split("-");
+            var label =
+              item.status === "진행중"
+                ? "진행중" + (item.periodLabel ? " · " + item.periodLabel : "")
+                : +p[1] +
+                  "/" +
+                  +p[2] +
+                  " " +
+                  weekdayForKst(day) +
+                  " · D-" +
+                  item.diff;
+            return (
+              '<div class="timeline-day"><span class="date-chip">' +
+              esc(label) +
+              "</span>" +
+              groups[day]
+                .map(function (event) {
+                  return analysisCard(event, event.type);
+                })
+                .join("") +
+              "</div>"
+            );
+          })
+          .join("");
+      }
+      function loadData() {
+        clearLoadingTimer();
+        document.getElementById("loadError").hidden = true;
+        slowTimer = setTimeout(function () {
+          document.getElementById("slowNotice").hidden = false;
+        }, 15000);
+        google.script.run
+          .withSuccessHandler(render)
+          .withFailureHandler(showFailure)
+          .getMainData();
+      }
+      function render(d) {
+        clearLoadingTimer();
+        if (!d || d.error) {
+          showFailure(
+            d && d.error ? d.error : "서버에서 올바른 데이터를 받지 못했습니다",
+          );
+          return;
+        }
+        currentData = d;
+        document.getElementById("collected").textContent =
+          "수집 " + esc(d.collected) + " 기준";
+        document.getElementById("finalUpdate").textContent =
+          "최종 갱신 " +
+          esc(
+            d.collected && d.collected.length >= 16
+              ? d.collected.substring(11, 16)
+              : "시각 정보 없음",
+          );
+        setSectionVisible("traffic", d.trafficMessages.length > 0);
+        setSectionVisible("news", true);
+        setSectionVisible("events", true);
+        setSectionVisible("laws", true);
+        var tg = document.getElementById("trafficGrid");
+        tg.innerHTML = "";
+        d.trafficMessages.forEach(function (item) {
+          tg.innerHTML += analysisCard(item, item.type);
+        });
+        var ng = document.getElementById("newsGrid");
+        ng.innerHTML = "";
+        if (d.news.length)
+          d.news.slice(0, 8).forEach(function (n) {
+            ng.innerHTML += analysisCard(n, "사고");
+          });
+        else
+          ng.innerHTML =
+            '<div class="empty" style="grid-column:1/-1">오늘 접수된 사고 기사가 없습니다</div>';
+        var eg = document.getElementById("eventGrid");
+        eg.innerHTML = "";
+        eg.innerHTML = renderTimeline(d.events || []);
+        renderPersonalEvents(d);
+        var confirm = document.getElementById("needsConfirmation");
+        confirm.innerHTML =
+          d.needsConfirmation && d.needsConfirmation.length
+            ? "<h3>기간 확인이 필요한 정보</h3>" +
+              d.needsConfirmation
+                .map(function (item) {
+                  return analysisCard(item, item.type);
+                })
+                .join("")
+            : "";
+        document.getElementById("upcoming").innerHTML = d.upcoming.length
+          ? "다가오는 대형 행사: " +
+            d.upcoming
+              .map(function (e) {
+                return `<a href="${esc(e.link)}" target="_blank" rel="noopener">${esc(e.summary || e.name)} (${esc(date(e.date))})</a>`;
+              })
+              .join(" · ")
+          : "";
+        var lg = document.getElementById("lawGrid");
+        lg.innerHTML = "";
+        if (!d.laws.length)
+          lg.innerHTML =
+            '<div class="empty" style="grid-column:1/-1">최근 변경된 교통법이 없습니다</div>';
+        d.laws.forEach(function (l) {
+          lg.innerHTML += `<article class="law"><span class="badge purple">${esc(l.type || "법령")}</span><h3>${esc(l.name)}</h3><p>공포 ${esc(date(l.pub))} · 시행 ${esc(date(l.impl))}</p><div class="time">${esc(l.office || "소관부처 미표기")}</div><a href="${esc(l.link)}" target="_blank" rel="noopener">원문 보기 ↗</a></article>`;
+        });
+        document.getElementById("quoteText").textContent =
+          (d.quote && d.quote.text) || "";
+        document.getElementById("quoteSource").textContent =
+          (d.quote && d.quote.source) || "";
+        document.getElementById("quote").hidden = !(d.quote && d.quote.text);
+      }
+      document.querySelectorAll("nav a[data-section]").forEach(function (link) {
+        link.addEventListener("click", function (event) {
+          event.preventDefault();
+          var target = document.getElementById(
+            link.getAttribute("data-section"),
+          );
+          if (target)
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
       });
-      box.hidden=false;
-      grid.innerHTML=matches.length?matches.map(function(event){
-        var parts=event.date.split("-");
-        var label=(+parts[1])+"/"+(+parts[2])+" "+weekdayForKst(event.date)+" 근무일";
-        return analysisCard(Object.assign({},event,{workdayLabel:label}),"일정");
-      }).join(""):'<div class="empty">선택한 근무 요일·출퇴근 시간대와 겹치는 일정이 없습니다</div>';
-    }
-    function renderTimeline(events){
-      var groups={};
-      events.forEach(function(event){(groups[event.date]||(groups[event.date]=[])).push(event)});
-      var dates=Object.keys(groups).sort();
-      if(!dates.length)return '<div class="empty">3주 이내 예정된 일정이 없습니다</div>';
-      return dates.map(function(day){
-        var item=groups[day][0],p=day.split("-"),label=(+p[1])+"/"+(+p[2])+" "+weekdayForKst(day)+" · D-"+item.diff;
-        return '<div class="timeline-day"><span class="date-chip">'+esc(label)+'</span>'+
-          groups[day].map(function(event){return analysisCard(event,event.type)}).join("")+'</div>';
-      }).join("");
-    }
-    function loadData(){
-      clearLoadingTimer();
-      document.getElementById("loadError").hidden=true;
-      slowTimer=setTimeout(function(){document.getElementById("slowNotice").hidden=false},15000);
-      google.script.run.withSuccessHandler(render).withFailureHandler(showFailure).getMainData();
-    }
-    function render(d){
-      clearLoadingTimer();
-      if(!d||d.error){showFailure(d&&d.error?d.error:"서버에서 올바른 데이터를 받지 못했습니다");return}
-      currentData=d;
-      document.getElementById("collected").textContent="수집 "+esc(d.collected)+" 기준";
-      document.getElementById("finalUpdate").textContent="최종 갱신 "+esc(d.collected&&d.collected.length>=16?d.collected.substring(11,16):"시각 정보 없음");
-      setSectionVisible("traffic",d.trafficMessages.length>0);
-      setSectionVisible("news",true);
-      setSectionVisible("events",true);
-      setSectionVisible("laws",true);
-      var tg=document.getElementById("trafficGrid");tg.innerHTML="";
-      d.trafficMessages.forEach(function(item){
-        tg.innerHTML+=analysisCard(item,item.type);
+      document.getElementById("refresh").addEventListener("click", function () {
+        clearLoadingTimer();
+        document.getElementById("slowNotice").hidden = true;
+        google.script.run
+          .withSuccessHandler(loadData)
+          .withFailureHandler(showFailure)
+          .runCollect();
       });
-      var ng=document.getElementById("newsGrid");ng.innerHTML="";
-      if(d.news.length)d.news.slice(0,8).forEach(function(n){ng.innerHTML+=analysisCard(n,"사고")});
-      else ng.innerHTML='<div class="empty" style="grid-column:1/-1">오늘 접수된 사고 기사가 없습니다</div>';
-      var eg=document.getElementById("eventGrid");eg.innerHTML="";
-      eg.innerHTML=renderTimeline(d.events||[]);
-      renderPersonalEvents(d);
-      var confirm=document.getElementById("needsConfirmation");
-      confirm.innerHTML=d.needsConfirmation&&d.needsConfirmation.length?
-        '<h3>기간 확인이 필요한 정보</h3>'+d.needsConfirmation.map(function(item){return analysisCard(item,item.type)}).join(""):"";
-      document.getElementById("upcoming").innerHTML=d.upcoming.length?"다가오는 대형 행사: "+d.upcoming.map(function(e){
-        return `<a href="${esc(e.link)}" target="_blank" rel="noopener">${esc(e.summary||e.name)} (${esc(date(e.date))})</a>`;
-      }).join(" · "):"";
-      var lg=document.getElementById("lawGrid");lg.innerHTML="";
-      if(!d.laws.length)lg.innerHTML='<div class="empty" style="grid-column:1/-1">최근 변경된 교통법이 없습니다</div>';
-      d.laws.forEach(function(l){
-        lg.innerHTML+=`<article class="law"><span class="badge purple">${esc(l.type||"법령")}</span><h3>${esc(l.name)}</h3><p>공포 ${esc(date(l.pub))} · 시행 ${esc(date(l.impl))}</p><div class="time">${esc(l.office||"소관부처 미표기")}</div><a href="${esc(l.link)}" target="_blank" rel="noopener">원문 보기 ↗</a></article>`;
-      });
-      document.getElementById("quoteText").textContent=d.quote&&d.quote.text||"";
-      document.getElementById("quoteSource").textContent=d.quote&&d.quote.source||"";
-      document.getElementById("quote").hidden=!(d.quote&&d.quote.text);
-    }
-    document.querySelectorAll("nav a[data-section]").forEach(function(link){
-      link.addEventListener("click",function(event){
-        event.preventDefault();
-        var target=document.getElementById(link.getAttribute("data-section"));
-        if(target)target.scrollIntoView({behavior:"smooth",block:"start"});
-      });
-    });
-    document.getElementById("refresh").addEventListener("click",function(){
-      clearLoadingTimer();
-      document.getElementById("slowNotice").hidden=true;
-      google.script.run.withSuccessHandler(loadData).withFailureHandler(showFailure).runCollect();
-    });
-    document.getElementById("savePersonal").addEventListener("click",savePrefs);
-    loadPrefs();
-    loadData();
-  </script>
-</body>
+      document
+        .getElementById("savePersonal")
+        .addEventListener("click", savePrefs);
+      loadPrefs();
+      loadData();
+    </script>
+  </body>
 </html>
