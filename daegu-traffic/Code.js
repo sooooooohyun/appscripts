@@ -12,19 +12,85 @@ const SHEET_NAMES = [
   "keywords",
   "analysis",
   "analysis_rejects",
+  "analysis_audit",
   "quotes",
+  "speed_hourly",
+  "speed_baseline",
+  "speed_roads",
 ];
-const MAIN_DATA_CACHE_KEY = "daeguTrafficMainDataV3";
+const MAIN_DATA_CACHE_KEY = "daeguTrafficMainDataV4";
 const MAX_SOURCE_FETCHES = 28;
+const MAX_SPEED_FETCHES_PER_RUN = 28;
+const SPEED_HISTORY_DAYS = 28;
+const SPEED_PAGE_URL = "https://car.daegu.go.kr/board/speedStat";
+const SPEED_ENDPOINT_URL =
+  "https://car.daegu.go.kr/map/ajax/getYearlyFlowStats3";
+const SPEED_ROADS = [
+  "신천대로",
+  "달구벌대로",
+  "중앙대로",
+  "국채보상로",
+  "범안로",
+  "팔달로",
+  "화랑로",
+  "지산로동대구로",
+  "월배로성당로",
+  "상화로앞산순환로",
+  "공항로팔공로",
+];
+const SPEED_ROAD_CANDIDATES = [
+  "신천대로",
+  "달구벌대로",
+  "동대구로",
+  "중앙대로",
+  "국채보상로",
+  "범안로",
+  "월배로",
+  "칠곡중앙대로",
+  "팔달로",
+  "화랑로",
+  "앞산순환도로",
+  "팔공로",
+  "경부고속도로",
+  "중앙고속도로",
+  "구마고속도로",
+];
+const SPEED_ROAD_ALIASES = {
+  동대구로: "지산로동대구로",
+  월배로: "월배로성당로",
+  앞산순환도로: "상화로앞산순환로",
+  팔공로: "공항로팔공로",
+};
 const MAX_MIGRATION_ROWS_PER_SHEET = 500;
 const DEFAULT_QUOTE_SOURCE = "자체 작성";
 var FETCH_CALLS = 0;
+var SPEED_FETCH_CALLS = 0;
+var SPEED_STOP_TODAY = false;
 var DETAIL_FETCHES = 0;
 var LAST_FETCH_AT = 0;
 var LAST_FETCH_BY_HOST = {};
 var WEBAPP_URL_WARNED = false;
+var WEBAPP_URL_SOURCE_LOGGED = false;
 var CONFIG_CACHE = null;
 var KEYWORD_CACHE = {};
+var ROBOTS_CACHE = {};
+const DEFAULT_SOURCES = {
+  소스URL_공지: "https://car.daegu.go.kr/center/notice",
+  소스URL_돌발: "https://car.daegu.go.kr/metro/outbreak",
+  소스URL_매일RSS: "https://www.imaeil.com/rss?cate=society",
+  소스URL_영남: "https://www.yeongnam.com/web/section.php?ncid=N04",
+  소스URL_대구일보:
+    "https://www.idaegu.co.kr/news/articleList.html?sc_section_code=S1N3&sc_sub_section_code=S2N24&view_type=sm",
+  소스URL_대구일보RSS: "https://www.idaegu.co.kr/rss/S1N3.xml",
+  소스URL_대구일보RSS경북: "https://www.idaegu.co.kr/rss/S1N4.xml",
+  소스URL_대구일보RSS전체: "https://www.idaegu.co.kr/rss/allArticle.xml",
+  소스URL_대구일보경찰:
+    "https://www.idaegu.co.kr/news/articleList.html?sc_section_code=S1N3&sc_sub_section_code=S2N23&view_type=sm",
+  소스URL_대구일보지자체:
+    "https://www.idaegu.co.kr/news/articleList.html?sc_section_code=S1N3&sc_sub_section_code=S2N18&view_type=sm",
+  소스URL_대구MBC: "https://dgmbc.com/LatestNews",
+  소스URL_브레이크뉴스RSS: "https://dk.breaknews.com/rss/rss_news.php",
+};
 var COLLECTION_ISSUES = {
   excludedNoRoad: 0,
   excludedIrrelevant: 0,
@@ -119,9 +185,32 @@ const HEADERS = {
     "링크",
     "게시일",
     "중복키",
+    "해석기준",
+    "기사 제목",
   ],
   analysis_rejects: ["검토일시", "출처", "제목", "링크", "제외사유"],
+  analysis_audit: [
+    "검토일시",
+    "제목",
+    "출처",
+    "게시일",
+    "걸린 키워드",
+    "최종 판정",
+    "판정 사유",
+  ],
   quotes: ["글귀", "출처", "사용여부"],
+  speed_hourly: ["수집일시", "날짜", "가로명", "방향", "시", "속도"],
+  speed_baseline: [
+    "갱신일시",
+    "가로명",
+    "방향",
+    "요일유형",
+    "시",
+    "평소속도(중앙값)",
+    "자유속도(상위값)",
+    "표본수",
+  ],
+  speed_roads: ["가로명", "방향", "시점", "종점"],
 };
 
 function safeRange(sheet, row, col, numRows, numCols, context) {
@@ -399,6 +488,12 @@ function setupConfig() {
     사고노출시간: "24",
     RSS최신허용시간: "24",
     수집상세최대: "6",
+    주요도로: SPEED_ROADS.join(","),
+    속도분석사용: "Y",
+    서행기준비율: "0.85",
+    정체기준비율: "0.70",
+    정체절대속도_시내: "20",
+    정체절대속도_고속: "40",
     최종갱신시각: "",
     출근시간대: "07~09",
     퇴근시간대: "17~19",
@@ -417,8 +512,6 @@ function setupConfig() {
       "https://www.idaegu.co.kr/news/articleList.html?sc_section_code=S1N3&sc_sub_section_code=S2N18&view_type=sm",
     소스URL_대구MBC: "https://dgmbc.com/LatestNews",
     소스URL_브레이크뉴스RSS: "https://dk.breaknews.com/rss/rss_news.php",
-    소스URL_경북매일사회: "https://www.kbmaeil.com/list/5",
-    소스URL_경북매일경찰: "https://www.kbmaeil.com/list/38",
     소스URL_대구교통포털:
       "https://www.daegu.go.kr/tra/index.do?menu_id=00000336",
     소스URL_대구시: "https://www.daegu.go.kr/",
@@ -496,6 +589,8 @@ function setupKeywordSeeds() {
     ["유형_행사", "사이클", ""],
     ["유형_행사", "행사", ""],
     ["유형_행사", "기념식", ""],
+    ["유형_행사", "박람회", ""],
+    ["유형_행사", "기념행사", ""],
     ["유형_통제", "통제", ""],
     ["유형_통제", "전면통제", ""],
     ["유형_통제", "부분통제", ""],
@@ -533,6 +628,7 @@ function setupKeywordSeeds() {
     ["도로", "국채보상로", "초기 도로명"],
     ["도로", "동대구로", "초기 도로명"],
     ["도로", "중앙대로", "초기 도로명"],
+    ["도로", "경부고속도로", "초기 도로명"],
     ["도로", "앞산순환로", "초기 도로명"],
     ["도로", "신천동로", "초기 도로명"],
     ["도로", "수성로", "초기 도로명"],
@@ -664,6 +760,8 @@ function setupFormats() {
     news_accident: [1, 4],
     mail_log: [1],
     run_log: [1],
+    speed_hourly: [1],
+    speed_baseline: [1],
   };
   Object.keys(dateTimeSheets).forEach(function (name) {
     const sh = ss.getSheetByName(name);
@@ -685,6 +783,7 @@ function setupFormats() {
     ["events_caution", 5, 5],
     ["law_changes", 6, 8],
     ["holidays", 1, 1],
+    ["speed_hourly", 2, 2],
   ].forEach(function (x) {
     const sh = ss.getSheetByName(x[0]);
     if (!sh) return;
@@ -707,6 +806,10 @@ function setupFormats() {
   setColumnFormatByHeader("analysis", "분석일시", "yyyy-mm-dd hh:mm");
   setColumnFormatByHeader("analysis", "게시일", "yyyy-mm-dd hh:mm");
   setColumnFormatByHeader("subscribers", "신청일시", "yyyy-mm-dd hh:mm");
+  setColumnFormatByHeader("speed_hourly", "날짜", "yyyy-mm-dd");
+  setColumnFormatByHeader("speed_baseline", "갱신일시", "yyyy-mm-dd hh:mm");
+  setColumnFormatByHeader("speed_baseline", "평소속도(중앙값)", "0.0");
+  setColumnFormatByHeader("speed_baseline", "자유속도(상위값)", "0.0");
 }
 
 function setupValidations() {
@@ -1045,6 +1148,13 @@ function checkSetup() {
     }
   });
   const cfg = getConfig();
+  const webAppUrl = getWebAppUrl();
+  if (!validateWebAppLink(webAppUrl, "checkSetup"))
+    problems.push("웹앱URL 형식 오류: 배포된 /exec 주소를 확인하세요.");
+  else {
+    const ping = pingWebApp();
+    if (!ping.ok) problems.push(ping.reason);
+  }
   [
     "본인이메일",
     "관리자이메일",
@@ -1067,6 +1177,29 @@ function checkSetup() {
       problems.push("캘린더 조회 실패: " + e.message);
     }
   } else problems.push("캘린더 ID 미설정");
+  const sourceChecks = [
+    ["대구교통 공지", cfg["소스URL_공지"]],
+    ["대구교통 돌발", cfg["소스URL_돌발"]],
+    ["대구신문 RSS/목록", cfg["소스URL_대구일보RSS"] || cfg["소스URL_대구일보"]],
+    ["매일신문", cfg["소스URL_매일RSS"]],
+    ["영남일보", cfg["소스URL_영남"]],
+    ["대구MBC", cfg["소스URL_대구MBC"]],
+    ["브레이크뉴스", cfg["소스URL_브레이크뉴스RSS"]],
+  ];
+  sourceChecks.forEach(function (item) {
+    const judgment = item[1] ? checkRobots(item[1], item[0]) : {
+      allowed: false, url: "", reason: "주소가 설정되지 않았습니다",
+    };
+    const row = [
+      "소스=" + item[0],
+      "읽을주소=" + (item[1] || ""),
+      "판정=" + (judgment.allowed ? "허용" : "금지"),
+      "근거=" + judgment.reason,
+    ];
+    console.log("[checkSetup:robots] " + row.join(" · "));
+    logRun("check_robots", item[0], judgment.allowed ? 1 : 0, 0,
+      "읽을주소=" + (item[1] || "") + " · 근거=" + judgment.reason);
+  });
   logRun("check", "설정점검", 0, 0, problems.join(" / "));
   return problems.length
     ? problems.join("\n")
@@ -1077,30 +1210,124 @@ function getConfig() {
   if (CONFIG_CACHE) return Object.assign({}, CONFIG_CACHE);
   const sh = SpreadsheetApp.getActive().getSheetByName("config");
   const out = {};
-  if (!sh || sh.getLastRow() < 2) return out;
-  const range = safeRange(sh, 2, 1, sh.getLastRow() - 1, 2, "getConfig");
-  if (!range) return out;
-  range.getValues().forEach(function (r) {
-    if (r[0]) out[String(r[0])] = String(r[1] || "").trim();
+  if (sh && sh.getLastRow() >= 2) {
+    const range = safeRange(sh, 2, 1, sh.getLastRow() - 1, 2, "getConfig");
+    if (range) {
+      range.getValues().forEach(function (r) {
+        if (r[0]) out[String(r[0])] = String(r[1] || "").trim();
+      });
+    }
+  }
+  Object.keys(DEFAULT_SOURCES).forEach(function (key) {
+    if (!String(out[key] || "").trim())
+      out[key] = DEFAULT_SOURCES[key];
   });
   CONFIG_CACHE = out;
   return Object.assign({}, out);
 }
 
+function normalizeConfiguredHour(value, fallback) {
+  const hour = Number(value);
+  return Number.isInteger(hour) && hour >= 0 && hour <= 23
+    ? hour
+    : fallback;
+}
+
 function nowKst() {
-  return new Date(
-    Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ssXXX"),
-  );
+  return parseDate(fmtDate(new Date(), "yyyy-MM-dd'T'HH:mm:ssXXX"));
 }
 function todayStart() {
-  const s = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd");
-  return new Date(s + "T00:00:00+09:00");
+  return parseDate(fmtDate(new Date(), "yyyy-MM-dd") + " 00:00");
 }
-function fmtDate(d) {
-  return d ? Utilities.formatDate(d, TZ, "yyyy-MM-dd") : "";
+function parseDate(value) {
+  if (value instanceof Date)
+    return isNaN(value.getTime()) ? null : new Date(value.getTime());
+  if (typeof value === "number") {
+    const numericDate = isFinite(value) ? new Date(value) : null;
+    return numericDate && !isNaN(numericDate.getTime()) ? numericDate : null;
+  }
+  if (typeof value !== "string" || !value.trim()) return null;
+
+  const input = value.trim();
+  let match = input.match(
+    /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/i,
+  );
+  if (!match) {
+    match = input.match(
+      /^(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/,
+    );
+  }
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] || 0);
+  const minute = Number(match[5] || 0);
+  const second = Number(match[6] || 0);
+  const millisecond = Number((match[7] || "").padEnd(3, "0") || 0);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
+    return null;
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  )
+    return null;
+
+  let timestamp = Date.UTC(
+    year,
+    month - 1,
+    day,
+    hour,
+    minute,
+    second,
+    millisecond,
+  );
+  const zone = match[8];
+  if (zone && zone.toUpperCase() !== "Z") {
+    const offset = zone.match(/^([+-])(\d{2}):?(\d{2})$/);
+    if (!offset || Number(offset[2]) > 23 || Number(offset[3]) > 59)
+      return null;
+    const offsetMinutes = Number(offset[2]) * 60 + Number(offset[3]);
+    timestamp -= (offset[1] === "+" ? 1 : -1) * offsetMinutes * 60000;
+  } else if (!zone) {
+    timestamp -= 9 * 60 * 60000;
+  }
+  const parsed = new Date(timestamp);
+  return isNaN(parsed.getTime()) ? null : parsed;
 }
-function fmtDateTime(d) {
-  return d ? Utilities.formatDate(d, TZ, "yyyy-MM-dd HH:mm") : "";
+
+function logDateConversionIssue(value, reason) {
+  const detail = "함수=fmtDate; 입력값=" + String(value) + "; 사유=" + reason;
+  try {
+    logRun("date_parse", "fmtDate", 0, 0, detail);
+  } catch (e) {
+    console.warn("[fmtDate] 날짜 변환 로그 기록 실패: " + e.message + " / " + detail);
+  }
+}
+
+function fmtDate(value, format) {
+  const parsed = parseDate(value);
+  if (!parsed) {
+    logDateConversionIssue(
+      value,
+      value === "" || value === null || value === undefined
+        ? "빈 값"
+        : "인식할 수 없는 날짜 형식",
+    );
+    return "";
+  }
+  try {
+    return Utilities.formatDate(parsed, TZ, format || "yyyy-MM-dd");
+  } catch (e) {
+    logDateConversionIssue(value, "형식 변환 실패: " + e.message);
+    return "";
+  }
+}
+function fmtDateTime(value) {
+  return fmtDate(value, "yyyy-MM-dd HH:mm");
 }
 function parseDateLoose(s) {
   if (!s) return null;
@@ -1175,6 +1402,8 @@ function defaultKeywordRows() {
     ["유형_행사", "사이클"],
     ["유형_행사", "행사"],
     ["유형_행사", "기념식"],
+    ["유형_행사", "박람회"],
+    ["유형_행사", "기념행사"],
     ["유형_통제", "통제"],
     ["유형_통제", "전면통제"],
     ["유형_통제", "부분통제"],
@@ -1212,6 +1441,7 @@ function defaultKeywordRows() {
     ["도로", "국채보상로"],
     ["도로", "동대구로"],
     ["도로", "중앙대로"],
+    ["도로", "경부고속도로"],
     ["도로", "앞산순환로"],
     ["도로", "신천동로"],
     ["도로", "수성로"],
@@ -1267,6 +1497,57 @@ function getKeywordValues(category) {
     KEYWORD_CACHE[category] = defaults;
     return defaults.slice();
   }
+}
+
+function getVerifiedRoadValues() {
+  const cacheKey = "verifiedRoads";
+  if (Object.prototype.hasOwnProperty.call(KEYWORD_CACHE, cacheKey))
+    return KEYWORD_CACHE[cacheKey].slice();
+  const defaults = defaultKeywordRows()
+    .filter(function (row) {
+      return row[0] === "도로";
+    })
+    .map(function (row) {
+      return row[1];
+    });
+  const values = defaults.slice();
+  try {
+    const sh = SpreadsheetApp.getActive().getSheetByName("keywords");
+    if (sh && sh.getLastRow() >= 2) {
+      const map = getHeaderMap(sh);
+      if (map["분류"] !== undefined && map["키워드"] !== undefined) {
+        const range = safeRange(
+          sh,
+          2,
+          1,
+          sh.getLastRow() - 1,
+          sh.getLastColumn(),
+          "getVerifiedRoadValues",
+        );
+        if (range) {
+          range.getValues().forEach(function (row) {
+            const category = String(row[map["분류"]] || "").trim();
+            const road = String(row[map["키워드"]] || "").trim();
+            const note =
+              map["비고"] === undefined
+                ? ""
+                : String(row[map["비고"]] || "").trim();
+            if (
+              category === "도로" &&
+              road &&
+              !/^자동\s*학습(?:\s*:|$)/i.test(note) &&
+              values.indexOf(road) < 0
+            )
+              values.push(road);
+          });
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("[keywords] 검증 도로 목록 읽기 실패: " + e.message);
+  }
+  KEYWORD_CACHE[cacheKey] = values;
+  return values.slice();
 }
 
 function asKstDate(value) {
@@ -1678,7 +1959,12 @@ function normalizeKeywordText(text) {
 }
 
 function classifyIncident(text, typeHint) {
-  const source = String(text || "");
+  const source = normalizeIncidentText(text);
+  if (
+    /고장|정차|차량\s*정체/.test(source) &&
+    !/추돌|충돌|전복|접촉\s*사고|보행자\s*사고/.test(source)
+  )
+    return "차량 고장";
   if (
     ["사고", "집회", "행사", "공사", "기상", "통제"].indexOf(typeHint) >= 0
   )
@@ -1708,7 +1994,7 @@ function classifyIncident(text, typeHint) {
     return "집회";
   if (typeHint === "행사" || keywordMatch(source, "유형_행사").length)
     return "행사";
-  if (typeHint === "공사" || keywordMatch(source, "유형_공사").length)
+  if (typeHint === "공사" || isRoadConstructionArticle(source))
     return "공사";
   if (typeHint === "기상" || keywordMatch(source, "유형_기상").length)
     return "기상";
@@ -1718,7 +2004,7 @@ function classifyIncident(text, typeHint) {
   return "기타";
 }
 
-function extractIncidentLocation(text, learnRoads) {
+function extractIncidentLocation(text, learnRoads, verifiedRoadsOnly) {
   const source = String(text || "").replace(/\s+/g, " ");
   const routeMatch = source.match(
     /(?:반월당|[가-힣0-9·]{2,12}(?:네거리|사거리|교차로|역|광장|동|IC|교|대로|로))(?:\s*(?:~|∼|～|－|–|→|부터|에서)\s*(?:반월당|[가-힣0-9·]{2,12}(?:네거리|사거리|교차로|역|광장|동|IC|교|대로|로)))+/,
@@ -1727,15 +2013,24 @@ function extractIncidentLocation(text, learnRoads) {
     source.match(
       /[가-힣0-9·]{2,12}(?:순환도로|고속도로|대로|로|길|IC|교차로|터널|대교)/g,
     ) || [];
-  const known = getKeywordValues("도로");
-  let road = routeMatch ? routeMatch[0].replace(/\s+/g, "") : "";
+  const known = verifiedRoadsOnly
+    ? getVerifiedRoadValues()
+    : getKeywordValues("도로");
+  let road = verifiedRoadsOnly
+    ? ""
+    : routeMatch
+      ? routeMatch[0].replace(/\s+/g, "")
+      : "";
+  known.sort(function (a, b) {
+    return b.length - a.length;
+  });
   for (let i = 0; i < known.length; i++) {
     if (source.indexOf(known[i]) >= 0) {
       road = known[i];
       break;
     }
   }
-  if (!road) {
+  if (!road && !verifiedRoadsOnly) {
     road =
       roadCandidates.find(function (candidate) {
         return isLikelyRoadName(candidate);
@@ -1826,34 +2121,41 @@ function isLikelyRoadName(value) {
 }
 
 function extractEvidence(text, type) {
-  const clean = String(text || "")
+  const clean = normalizeIncidentText(text)
+    .replace(/【[^】]*】\s*[가-힣]{2,6}\s*기자\s*=?/g, " ")
+    .replace(/【[^】]*】/g, " ")
+    .replace(/\[(?:매일신문|대구신문|영남일보|대구MBC)[^\]]*\]/gi, " ")
+    .replace(/기자\s*=\s*/g, " ")
+    .replace(/[▲©]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const sentences = clean.split(/(?<=[.!?。])\s+|(?<=다)\s+/);
-  const relevant = sentences.filter(function (sentence) {
+  const sentences = clean.split(/(?<=[.!?。])\s+|(?<=다)\s+|(?<=한다)\s+/);
+  const datePattern =
+    /(?:20\d{2}[-./년]\s*\d{1,2}|(?:\d{1,2}월\s*)?\d{1,2}일|오늘|내일|이번\s*주)/;
+  const placePattern =
+    /도로|대로|로(?:\s|일원|구간|에서|부터|까지)|길(?:\s|일원|구간|에서|부터|까지)|교차로|IC|터널|구간|수성못|동성로|광장|공원|엑스코|EXCO/;
+  const impactPattern =
+    /통제|우회|정체|차로\s*(?:축소|감소)|차량\s*진입\s*(?:제한|금지)|도로\s*점용|혼잡|고장|서행/;
+  const relevant = sentences.find(function (sentence) {
     return (
       sentence &&
-      /도로|대로|로에서|교차로|IC|터널|구간|사고|추돌|충돌|공사|통제|마라톤|집회|행사|차로|우회|서행|정체/.test(
-        sentence,
-      )
+      datePattern.test(sentence) &&
+      placePattern.test(sentence) &&
+      impactPattern.test(sentence)
     );
   });
-  const chosen = (relevant.length ? relevant : sentences)
-    .slice(0, 2)
-    .map(function (sentence) {
-      return sentence.length > 120
-        ? sentence.substring(0, 117) + "…"
-        : sentence;
-    });
-  return chosen.join(" ");
+  if (!relevant) return "";
+  return relevant.length > 120
+    ? relevant.substring(0, 117) + "…"
+    : relevant;
 }
 
 function formatAnalysisDate(date) {
-  return date ? Utilities.formatDate(date, TZ, "yyyy-MM-dd") : "";
+  return fmtDate(date, "yyyy-MM-dd");
 }
 
 function formatAnalysisDateTime(date) {
-  return date ? Utilities.formatDate(date, TZ, "yyyy-MM-dd HH:mm") : "";
+  return fmtDate(date, "yyyy-MM-dd HH:mm");
 }
 
 function combineAnalysisDateTime(date, time, isEnd) {
@@ -1895,7 +2197,8 @@ function deriveIncidentStatus(dateInfo, timeInfo, referenceNow) {
 }
 
 function extractIncidentImpact(text, type) {
-  const source = String(text || "");
+  const source = normalizeIncidentText(text);
+  if (type === "차량 고장") return "서행 예상";
   const impactKeywords = getKeywordValues("영향");
   const matches = impactKeywords.filter(function (word) {
     return source.indexOf(word) >= 0;
@@ -1936,6 +2239,13 @@ function buildAnalysisSummary(type, location, dateInfo, timeInfo, impact) {
       : date + "~" + endDate
     : "기간 확인 필요";
   const time = timeInfo && timeInfo.label ? timeInfo.label : "시간 확인 필요";
+  if (type === "차량 고장") {
+    const place = [location.road, cleanSection].filter(Boolean).join(" ");
+    return (
+      place +
+      " — 차량 고장으로 해당 구간 서행이 예상됩니다"
+    ).trim();
+  }
   if (type === "사고") {
     const event = /(추돌|충돌|전복|화재|보행자 사고|사고)/.exec(
       location.evidence || "",
@@ -2132,9 +2442,7 @@ function makeAnalysisRecord(text, options) {
     facts.impact,
   );
   if (facts.confidence === "하") facts.summary = "예상: " + facts.summary;
-  const savedEvidence = facts.basis
-    ? (facts.evidence + " · 해석 기준: " + facts.basis).substring(0, 240)
-    : facts.evidence;
+  const savedEvidence = facts.evidence.substring(0, 120);
   const publish = asKstDate(opts.publishedAt);
   const dateKey = facts.startDate || facts.endDate || "기간불명";
   const locationKey =
@@ -2281,11 +2589,55 @@ function articleText(html) {
   );
 }
 function resolveUrl(url, base) {
-  try {
-    return new URL(url, base).href;
-  } catch (e) {
-    return url;
+  const candidate = String(url || "").trim();
+  const baseValue = String(base || "").trim();
+  if (!candidate) return "";
+  if (/^(javascript|mailto):/i.test(candidate)) return "";
+  if (/^https?:\/\//i.test(candidate)) return candidate;
+  if (!/^https?:\/\//i.test(baseValue)) return "";
+  if (/^\/\//.test(candidate)) return "https:" + candidate;
+  const schemeEnd = baseValue.indexOf("://");
+  if (schemeEnd < 0) return "";
+  const originEnd = baseValue.indexOf("/", schemeEnd + 3);
+  const origin = originEnd >= 0 ? baseValue.substring(0, originEnd) : baseValue;
+  if (/^\/[^/]/.test(candidate)) {
+    const anchor = candidate.indexOf("#");
+    const query = candidate.indexOf("?");
+    let cut = candidate.length;
+    if (anchor >= 0) cut = Math.min(cut, anchor);
+    if (query >= 0) cut = Math.min(cut, query);
+    return origin + candidate.substring(0, cut) +
+      (query >= 0 ? candidate.substring(query, anchor >= 0 ? anchor : undefined) : "") +
+      (anchor >= 0 ? candidate.substring(anchor) : "");
   }
+  if (/^#/.test(candidate))
+    return baseValue.split("#")[0] + candidate;
+  if (/^\?/.test(candidate)) {
+    const cleanBase = baseValue.split("#")[0].split("?")[0];
+    return cleanBase + candidate;
+  }
+  const cleanBase = baseValue.split("#")[0].split("?")[0];
+  const slash = cleanBase.lastIndexOf("/");
+  const dir = slash >= 0 ? cleanBase.substring(0, slash + 1) : origin + "/";
+  const suffixAnchor = candidate.indexOf("#");
+  const suffixQuery = candidate.indexOf("?");
+  let suffixAt = candidate.length;
+  if (suffixAnchor >= 0) suffixAt = Math.min(suffixAt, suffixAnchor);
+  if (suffixQuery >= 0) suffixAt = Math.min(suffixAt, suffixQuery);
+  const combined = dir + candidate.substring(0, suffixAt);
+  const suffix = candidate.substring(suffixAt);
+  const schemeParts = combined.substring(schemeEnd + 3);
+  const hostSlash = schemeParts.indexOf("/");
+  const host = hostSlash >= 0 ? schemeParts.substring(0, hostSlash) : schemeParts;
+  const path = hostSlash >= 0 ? schemeParts.substring(hostSlash) : "/";
+  const pathSegments = path.split("/");
+  const resolved = [];
+  pathSegments.forEach(function (segment) {
+    if (!segment || segment === ".") return;
+    if (segment === "..") resolved.pop();
+    else resolved.push(segment);
+  });
+  return origin + "/" + resolved.join("/") + suffix;
 }
 function sourceListUrl(source) {
   const cfg = getConfig();
@@ -2310,10 +2662,6 @@ function sourceListUrl(source) {
   if (name.indexOf("대구MBC") >= 0) return cfg["소스URL_대구MBC"] || "";
   if (name.indexOf("브레이크뉴스") >= 0)
     return cfg["소스URL_브레이크뉴스RSS"] || "";
-  if (name.indexOf("경북매일") >= 0)
-    return name.indexOf("경찰") >= 0
-      ? cfg["소스URL_경북매일경찰"] || ""
-      : cfg["소스URL_경북매일사회"] || "";
   if (name.indexOf("대구교통포털") >= 0)
     return cfg["소스URL_대구교통포털"] || "";
   if (name.indexOf("러닝위키") >= 0) return cfg["소스URL_러닝위키"] || "";
@@ -2324,10 +2672,29 @@ function sourceListUrl(source) {
 function absoluteSourceUrl(link, source) {
   const base = sourceListUrl(source);
   const candidate = String(link || "").trim();
-  if (/^https?:\/\//i.test(candidate)) return candidate;
-  const resolved = candidate && base ? resolveUrl(candidate, base) : "";
-  if (/^https?:\/\//i.test(resolved)) return resolved;
-  return /^https?:\/\//i.test(base) ? base : "";
+  if (!candidate) return "";
+  const resolved = candidate && base ? resolveUrl(candidate, base) : resolveUrl(candidate, "");
+  if (!/^https?:\/\//i.test(resolved)) return "";
+  return resolved;
+}
+
+function isArticleUrl(url, source) {
+  const value = String(url || "").trim();
+  if (!/^https?:\/\//i.test(value)) return false;
+  if (/\b(rssIndex|rss|articleList\.html|section\.php|LatestNews(?:\/?$)|\/list\/|\/center\/notice(?:\/?$)|\/metro\/outbreak(?:\/?$))/i.test(value))
+    return false;
+  const name = String(source || "");
+  if (/대구신문|대구일보/.test(name))
+    return /articleView\.html\?[^#]*idxno=\d+/i.test(value);
+  if (/영남일보/.test(name))
+    return /view\.php\?.*key=/i.test(value);
+  if (/대구MBC/.test(name))
+    return /\/NewsArticle\/\d+/i.test(value);
+  if (/매일신문/.test(name))
+    return /\/page\/view\/[^/?#]+/i.test(value);
+  if (/대구교통|돌발|공지/.test(name))
+    return !/(\/list\/|articleList\.html|section\.php|LatestNews|\/center\/notice(?:\/?$)|\/metro\/outbreak(?:\/?$))/i.test(value);
+  return !/(^|\/)(rss|list|LatestNews)(\/|$)|articleList\.html|section\.php/i.test(value);
 }
 
 function shaKey(s) {
@@ -2346,9 +2713,10 @@ function shaKey(s) {
 
 function safeFetch(url, requestOptions) {
   if (!url) throw new Error("URL이 비어 있습니다");
-  if (FETCH_CALLS >= MAX_SOURCE_FETCHES)
+  if (FETCH_CALLS - SPEED_FETCH_CALLS >= MAX_SOURCE_FETCHES)
     throw new Error("수집 호출 상한(" + MAX_SOURCE_FETCHES + ")에 도달했습니다");
-  const host = new URL(url).hostname.toLowerCase();
+  const hostMatch = String(url).match(/^https?:\/\/([^\/?#]+)/i);
+  const host = hostMatch ? hostMatch[1].toLowerCase() : "invalid-host";
   const lastFetch = LAST_FETCH_BY_HOST[host] || 0;
   const elapsed = Date.now() - lastFetch;
   if (lastFetch && elapsed < 1000) Utilities.sleep(1000 - elapsed);
@@ -2371,13 +2739,314 @@ function safeFetch(url, requestOptions) {
 
 function canFetchDetail() {
   const maxDetails = Math.max(0, Number(getConfig()["수집상세최대"] || 6));
-  return FETCH_CALLS < MAX_SOURCE_FETCHES && DETAIL_FETCHES < maxDetails;
+  return (
+    FETCH_CALLS - SPEED_FETCH_CALLS < MAX_SOURCE_FETCHES &&
+    DETAIL_FETCHES < maxDetails
+  );
 }
 
 function safeFetchDetail(url) {
   if (!canFetchDetail()) return null;
   DETAIL_FETCHES++;
   return safeFetch(url);
+}
+
+function getRobotsOrigin(url) {
+  const match = String(url || "").match(/^https?:\/\/([^\/?#]+)/i);
+  if (!match) return "";
+  const scheme = String(url).match(/^https?:/i)[0];
+  return scheme + "//" + match[1];
+}
+
+function checkRobots(url, sourceName) {
+  const origin = getRobotsOrigin(url);
+  if (!origin) return { allowed: false, url: "", reason: "소스 주소가 유효하지 않습니다." };
+  const cacheKey = "robots:" + origin.toLowerCase();
+  if (ROBOTS_CACHE[cacheKey]) return ROBOTS_CACHE[cacheKey];
+  try {
+    const cached = CacheService.getScriptCache().get(cacheKey);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      ROBOTS_CACHE[cacheKey] = parsed;
+      return parsed;
+    }
+  } catch (e) {
+    logRun("robots", String(sourceName || origin), 0, 0,
+      "robots 캐시 읽기 실패: " + e.message);
+  }
+  const robotsUrl = origin + "/robots.txt";
+  let text = "";
+  let fetchReason = "";
+  try {
+    const response = safeFetch(robotsUrl);
+    text = response.getContentText("UTF-8");
+  } catch (e) {
+    fetchReason = "robots.txt 조회 실패 또는 없음: " + e.message;
+    const allowed = { allowed: true, url: robotsUrl, reason: fetchReason };
+    ROBOTS_CACHE[cacheKey] = allowed;
+    try { CacheService.getScriptCache().put(cacheKey, JSON.stringify(allowed), 86400); } catch (ignore) {}
+    logRun("robots", String(sourceName || origin), 1, 0, fetchReason);
+    return allowed;
+  }
+  const lines = text.split(/\r?\n/).map(function (line) {
+    return line.replace(/\s+#.*$/, "").trim();
+  });
+  const userAgent = "DaeguTrafficBot";
+  let currentAgents = [];
+  let applicable = [];
+  lines.forEach(function (line) {
+    const pair = line.match(/^([^:]+):\s*(.*)$/);
+    if (!pair) return;
+    const key = pair[1].trim().toLowerCase();
+    const value = pair[2].trim();
+    if (key === "user-agent") {
+      if (currentAgents.length) applicable.push({ agents: currentAgents, rules: [] });
+      currentAgents = [value.toLowerCase()];
+    } else if (key === "allow" || key === "disallow") {
+      if (!currentAgents.length) return;
+      let group = applicable[applicable.length - 1];
+      if (!group || group.agents.join("|") !== currentAgents.join("|")) {
+        group = { agents: currentAgents, rules: [] };
+        applicable.push(group);
+      }
+      if (value) group.rules.push({ key: key, path: value });
+    }
+  });
+  if (currentAgents.length && (!applicable.length ||
+      applicable[applicable.length - 1].agents.join("|") !== currentAgents.join("|"))) {
+    applicable.push({ agents: currentAgents, rules: [] });
+  }
+  const groups = applicable.filter(function (group) {
+    return group.agents.indexOf("*") >= 0 ||
+      group.agents.indexOf(userAgent.toLowerCase()) >= 0 ||
+      group.agents.some(function (agent) { return userAgent.toLowerCase().indexOf(agent) >= 0; });
+  });
+  const path = String(url).replace(origin, "").split("#")[0] || "/";
+  let allowMatch = null;
+  let disallowMatch = null;
+  groups.forEach(function (group) {
+    group.rules.forEach(function (rule) {
+      if (!rule.path) return;
+      if (path.indexOf(rule.path) === 0) {
+        if (rule.key === "allow") {
+          if (!allowMatch || rule.path.length > allowMatch.length) allowMatch = rule;
+        } else if (!disallowMatch || rule.path.length > disallowMatch.length) disallowMatch = rule;
+      }
+    });
+  });
+  const allowed = !disallowMatch || (allowMatch && allowMatch.path.length >= disallowMatch.path.length);
+  const result = {
+    allowed: allowed,
+    url: robotsUrl,
+    reason: allowed
+      ? (allowMatch ? "Allow " + allowMatch.path + "가 Disallow보다 구체적이거나 우선합니다." : "robots.txt에서 해당 경로를 차단하지 않았습니다.")
+      : "Disallow " + disallowMatch.path + "가 읽을 주소와 일치합니다.",
+  };
+  ROBOTS_CACHE[cacheKey] = result;
+  try { CacheService.getScriptCache().put(cacheKey, JSON.stringify(result), 86400); } catch (ignore) {}
+  logRun("robots", String(sourceName || origin), allowed ? 1 : 0, 0, result.reason);
+  return result;
+}
+
+function testResolveUrl() {
+  const cases = [
+    ["resolveUrl('/metro/outbreak', 'https://car.daegu.go.kr/center/notice')",
+      resolveUrl("/metro/outbreak", "https://car.daegu.go.kr/center/notice"),
+      "https://car.daegu.go.kr/metro/outbreak"],
+    ["resolveUrl('view.php?key=1', 'https://www.yeongnam.com/web/section.php?ncid=N04')",
+      resolveUrl("view.php?key=1", "https://www.yeongnam.com/web/section.php?ncid=N04"),
+      "https://www.yeongnam.com/web/view.php?key=1"],
+    ["resolveUrl('../a', 'https://x.com/b/c/d')",
+      resolveUrl("../a", "https://x.com/b/c/d"),
+      "https://x.com/b/a"],
+    ["resolveUrl('//dgmbc.com/NewsArticle/1', 'https://dgmbc.com/LatestNews/1')",
+      resolveUrl("//dgmbc.com/NewsArticle/1", "https://dgmbc.com/LatestNews/1"),
+      "https://dgmbc.com/NewsArticle/1"],
+    ["resolveUrl('javascript:void(0)', '...')",
+      resolveUrl("javascript:void(0)", "..."),
+      ""],
+  ];
+  const results = cases.map(function (item) {
+    const result = { case: item[0], actual: item[1], expected: item[2],
+      passed: item[1] === item[2] };
+    console.log("[testResolveUrl] " + JSON.stringify(result));
+    logRun("test", "testResolveUrl", 1, result.passed ? 1 : 0,
+      JSON.stringify(result));
+    return result;
+  });
+  return { passed: results.filter(function (x) { return x.passed; }).length,
+    total: results.length, results: results };
+}
+
+function repairStoredLinks() {
+  const ss = SpreadsheetApp.getActive();
+  const repaired = {};
+  ["traffic_log", "news_accident", "events_caution", "analysis"].forEach(function (sheetName) {
+    const sheet = ss.getSheetByName(sheetName);
+    repaired[sheetName] = 0;
+    if (!sheet || sheet.getLastRow() < 2) return;
+    const headers = HEADERS[sheetName];
+    const range = safeRange(sheet, 2, 1, sheet.getLastRow() - 1,
+      headers.length, "repairStoredLinks:" + sheetName);
+    if (!range) return;
+    const rows = range.getValues();
+    rows.forEach(function (row, index) {
+      const sourceIndex = sheetName === "analysis" ? 13 : 1;
+      const linkIndex = sheetName === "analysis" ? 14 : (sheetName === "traffic_log" ? 11 : (sheetName === "news_accident" ? 6 : 7));
+      const source = String(row[sourceIndex] || "");
+      const oldLink = String(row[linkIndex] || "").trim();
+      if (!oldLink) return;
+      const fixed = absoluteSourceUrl(oldLink, source);
+      if (fixed !== oldLink) {
+        sheet.getRange(index + 2, linkIndex + 1).setValue(fixed);
+        repaired[sheetName]++;
+      }
+    });
+  });
+  logRun("repair", "stored_links", 0, repaired.traffic_log + repaired.news_accident +
+    repaired.events_caution + repaired.analysis, JSON.stringify(repaired));
+  return repaired;
+}
+
+function repairAnalysis() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000))
+    throw new Error("다른 작업이 실행 중입니다. 잠시 뒤 다시 시도해 주세요.");
+  const previousRejects = COLLECTION_ISSUES.analysisRejects;
+  COLLECTION_ISSUES.analysisRejects = [];
+  try {
+    const sheet = SpreadsheetApp.getActive().getSheetByName("analysis");
+    if (!sheet) throw new Error("analysis 시트가 없습니다.");
+    if (sheet.getLastRow() < 2)
+      return { reviewed: 0, removed: 0, updated: 0, reasons: {} };
+
+    ensureAnalysisHeaders(sheet);
+    const map = getHeaderMap(sheet);
+    const missing = HEADERS.analysis.filter(function (header) {
+      return map[header] === undefined;
+    });
+    if (missing.length)
+      throw new Error("analysis 헤더 누락: " + missing.join(", "));
+    const rowCount = sheet.getLastRow() - 1;
+    const range = safeRange(
+      sheet,
+      2,
+      1,
+      rowCount,
+      HEADERS.analysis.length,
+      "repairAnalysis:read",
+    );
+    if (!range) throw new Error("analysis 데이터를 읽지 못했습니다.");
+    const rows = range.getValues();
+    const displayRows = range.getDisplayValues();
+    const cutoff = fmtDate(
+      addCalendarDays(asKstDate(fmtDate(nowKst())), -6),
+    );
+    const removeRows = [];
+    const updateRows = [];
+    const reasons = {};
+    let reviewed = 0;
+
+    rows.forEach(function (row, index) {
+      const record = analysisRowToRecord(row, map, displayRows[index]);
+      if (record.type !== "사고") return;
+      const published = asKstDate(record.publishedAt || record.analysisAt);
+      if (!published || fmtDate(published) < cutoff) return;
+      reviewed++;
+
+      let reason = accidentArticleTitleRejectionReason(
+        record.title,
+        record.evidence,
+      );
+      const location = extractVerifiedIncidentLocation(record.title);
+      if (!reason && !isVerifiedSpecificIncidentRoad(location))
+        reason = "제목에 검증된 도로명 없음";
+      if (!reason && !location.section)
+        reason = "제목에 구체 구간 없음";
+      const sheetRow = index + 2;
+      if (reason) {
+        removeRows.push(sheetRow);
+        reasons[reason] = (reasons[reason] || 0) + 1;
+        recordAnalysisReject(
+          record.source,
+          {
+            title: record.title,
+            link: splitAnalysisLinks(record.links)[0] || "",
+          },
+          reason,
+        );
+        console.log(
+          "[repairAnalysis:제외] " +
+            JSON.stringify({ row: sheetRow, title: record.title, reason: reason }),
+        );
+        return;
+      }
+
+      const summary = buildAccidentArticleSummary(record.title, location);
+      if (
+        record.road !== location.road ||
+        record.section !== location.section ||
+        record.summary !== summary
+      ) {
+        record.road = location.road;
+        record.section = location.section;
+        record.summary = summary;
+        updateRows.push({
+          row: sheetRow,
+          values: analysisRecordToRow(record, map),
+        });
+      }
+    });
+
+    if (COLLECTION_ISSUES.analysisRejects.length) flushAnalysisRejects();
+    updateRows.forEach(function (update) {
+      if (
+        !writeValuesSafe(
+          sheet,
+          update.row,
+          1,
+          [update.values],
+          "repairAnalysis:update",
+        )
+      )
+        throw new Error("analysis 행 " + update.row + "의 카드 문장을 갱신하지 못했습니다.");
+    });
+    removeRows.sort(function (a, b) {
+      return b - a;
+    });
+    removeRows.forEach(function (row) {
+      try {
+        sheet.deleteRow(row);
+      } catch (e) {
+        throw new Error("analysis 행 " + row + "을 제외하지 못했습니다: " + e.message);
+      }
+    });
+
+    const result = {
+      reviewed: reviewed,
+      removed: removeRows.length,
+      updated: updateRows.length,
+      reasons: reasons,
+      cutoff: cutoff,
+    };
+    logRun(
+      "repair",
+      "repairAnalysis",
+      reviewed,
+      removeRows.length,
+      JSON.stringify(result),
+    );
+    try {
+      CacheService.getScriptCache().remove(mainDataCacheKey(nowKst()));
+    } catch (e) {
+      console.warn("[repairAnalysis] 캐시 삭제 실패: " + e.message);
+    }
+    console.log("[repairAnalysis] " + JSON.stringify(result));
+    return result;
+  } finally {
+    COLLECTION_ISSUES.analysisRejects = previousRejects;
+    lock.releaseLock();
+  }
 }
 
 function testSourceAccess() {
@@ -2420,8 +3089,15 @@ function testSourceAccess() {
   ];
   const results = checks.map(function (check) {
     if (!check.url)
-      return { source: check.name, ok: false, reason: "config URL 미설정" };
+      return { source: check.name, ok: false,
+        reason: "소스 '" + check.name + "'의 주소가 설정되지 않았습니다" };
     try {
+      const robots = checkRobots(check.url, check.name);
+      if (!robots.allowed) {
+        logRun("source_test", check.name, 0, 0, "robots 차단: " + robots.reason);
+        return { source: check.name, url: check.url, ok: false,
+          usable: false, robots: robots, reason: "robots 차단: " + robots.reason };
+      }
       const response = safeFetch(check.url);
       const body = response.getContentText("UTF-8");
       let parsed = 0,
@@ -2479,6 +3155,7 @@ function testSourceAccess() {
         usable: usable,
         parsed: parsed,
         bytes: body.length,
+        robots: robots,
         reason: reason,
       };
     } catch (e) {
@@ -2490,12 +3167,6 @@ function testSourceAccess() {
         reason: e.message,
       };
     }
-  });
-  results.push({
-    source: "경북매일 사회·경찰",
-    ok: false,
-    skipped: true,
-    reason: "robots.txt 규칙이 모호해 요청하지 않았습니다.",
   });
   results.forEach(function (result) {
     logRun(
@@ -2586,6 +3257,8 @@ function analysisRecordToRow(record, headerMap) {
     링크: record.links,
     게시일: record.publishedAt,
     중복키: record.dedupeKey,
+    해석기준: record.basis,
+    "기사 제목": record.title,
   };
   const row = new Array(HEADERS.analysis.length).fill("");
   Object.keys(values).forEach(function (header) {
@@ -2595,33 +3268,117 @@ function analysisRecordToRow(record, headerMap) {
   return row;
 }
 
-function analysisRowToRecord(row, map) {
-  const startDateTime = String(getHeaderValue(row, map, "시작일시") || "");
-  const endDateTime = String(getHeaderValue(row, map, "종료일시") || "");
-  const dailyStart = String(getHeaderValue(row, map, "일일시작") || "");
-  const dailyEnd = String(getHeaderValue(row, map, "일일종료") || "");
-  const evidence = String(getHeaderValue(row, map, "근거발췌") || "");
-  const basisMatch = evidence.match(/해석 기준:\s*([^·]+)/);
+function formatSheetDateTime(value, displayValue) {
+  if (value instanceof Date) {
+    if (value.getFullYear() === 1899)
+      return formatSheetTime(value, displayValue);
+    return fmtDate(value, "yyyy-MM-dd HH:mm");
+  }
+  if (typeof value === "string" && /^\d{1,2}:\d{2}$/.test(value.trim()))
+    return value.trim();
+  return value ? fmtDate(value, "yyyy-MM-dd HH:mm") : "";
+}
+
+function formatSheetTime(value, displayValue) {
+  const displayText = String(displayValue || "").trim();
+  const displayMatch = displayText.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (displayMatch)
+    return ("0" + Number(displayMatch[1])).slice(-2) + ":" + displayMatch[2];
+  if (value instanceof Date) {
+    if (isNaN(value.getTime())) return "";
+    return ("0" + value.getHours()).slice(-2) +
+      ":" + ("0" + value.getMinutes()).slice(-2);
+  }
+  if (typeof value === "number" && value >= 0 && value < 1) {
+    const totalMinutes = Math.round(value * 1440);
+    return ("0" + Math.floor(totalMinutes / 60) % 24).slice(-2) +
+      ":" + ("0" + totalMinutes % 60).slice(-2);
+  }
+  const text = String(value || "").trim();
+  const match = text.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  return match
+    ? ("0" + Number(match[1])).slice(-2) + ":" + match[2]
+    : "";
+}
+
+function normalizeIncidentText(value) {
+  if (value === null || value === undefined) return "";
+  let text = String(value)
+    .replace(/&amp;lt;/gi, "&lt;")
+    .replace(/&amp;gt;/gi, "&gt;")
+    .replace(/&#0*60;/gi, "<")
+    .replace(/&#0*62;/gi, ">");
+  const escapedTag = text.match(
+    /^\s*(?:&lt;|<)\s*(사고|공사|행사|날씨|통제)\s*(?:&gt;|>)\s*/i,
+  );
+  if (escapedTag) text = text.substring(escapedTag[0].length);
+  text = text.replace(/&lt;(\/?)(사고|공사|행사|날씨|통제)&gt;/gi, "");
+  text = text.replace(/<\/?(?:사고|공사|행사|날씨|통제)>/gi, "");
+  return text
+    .replace(/\s*[·|]?\s*해석 기준:[^·|]*/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeEvidenceText(value) {
+  return normalizeIncidentText(value)
+    .replace(/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT[+-]\d{4}(?:\s*\([^)]*\))?/g, "")
+    .replace(/\b20\d{2}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .substring(0, 120);
+}
+
+function analysisRowToRecord(row, map, displayRow) {
+  const displayValue = function (header) {
+    return displayRow ? getHeaderValue(displayRow, map, header) : "";
+  };
+  const startDateTime = formatSheetDateTime(
+    getHeaderValue(row, map, "시작일시"),
+    displayValue("시작일시"),
+  );
+  const endDateTime = formatSheetDateTime(
+    getHeaderValue(row, map, "종료일시"),
+    displayValue("종료일시"),
+  );
+  const dailyStart = formatSheetTime(
+    getHeaderValue(row, map, "일일시작"),
+    displayValue("일일시작"),
+  );
+  const dailyEnd = formatSheetTime(
+    getHeaderValue(row, map, "일일종료"),
+    displayValue("일일종료"),
+  );
+  const evidence = normalizeEvidenceText(
+    getHeaderValue(row, map, "근거발췌"),
+  );
   const start = asKstDate(startDateTime),
     end = asKstDate(endDateTime);
-  const basis = basisMatch ? basisMatch[1].trim() : "";
+  const basis = String(getHeaderValue(row, map, "해석기준") || "");
   return {
-    analysisAt: String(getHeaderValue(row, map, "분석일시") || ""),
-    type: String(getHeaderValue(row, map, "유형") || ""),
-    summary: String(getHeaderValue(row, map, "요약문장") || ""),
+    analysisAt: formatSheetDateTime(
+      getHeaderValue(row, map, "분석일시"),
+      displayValue("분석일시"),
+    ),
+    type: normalizeIncidentText(getHeaderValue(row, map, "유형")),
+    summary: normalizeIncidentText(getHeaderValue(row, map, "요약문장")),
+    title: normalizeIncidentText(getHeaderValue(row, map, "기사 제목")),
     road: String(getHeaderValue(row, map, "도로") || ""),
     section: String(getHeaderValue(row, map, "구간") || ""),
     startDateTime: startDateTime,
     endDateTime: endDateTime,
     dailyStart: dailyStart,
     dailyEnd: dailyEnd,
-    impact: String(getHeaderValue(row, map, "영향") || ""),
+    impact: normalizeIncidentText(getHeaderValue(row, map, "영향")),
     status: String(getHeaderValue(row, map, "상태") || ""),
     confidence: String(getHeaderValue(row, map, "신뢰도") || ""),
     evidence: evidence,
     source: String(getHeaderValue(row, map, "출처") || ""),
     links: String(getHeaderValue(row, map, "링크") || ""),
-    publishedAt: String(getHeaderValue(row, map, "게시일") || ""),
+    publishedAt: formatSheetDateTime(
+      getHeaderValue(row, map, "게시일"),
+      displayValue("게시일"),
+    ),
     dedupeKey: String(getHeaderValue(row, map, "중복키") || ""),
     dailyDate: start ? fmtDate(start) : "",
     endDate: end ? fmtDate(end) : "",
@@ -2650,11 +3407,25 @@ function upsertAnalysisRecords(records) {
       HEADERS.analysis.length,
       "upsertAnalysisRecords:read",
     );
-    if (range) existingRows = range.getValues();
+    if (range) {
+      const displayRows = range.getDisplayValues();
+      existingRows = range.getValues().map(function (row, index) {
+        return {
+          values: row,
+          display: displayRows[index],
+        };
+      });
+    }
   }
-  existingRows.forEach(function (row, index) {
+  existingRows.forEach(function (entry, index) {
+    const row = entry.values;
     const key = String(getHeaderValue(row, map, "중복키") || "");
-    if (key) rowIndexes[key] = { rowNumber: index + 2, row: row };
+    if (key)
+      rowIndexes[key] = {
+        rowNumber: index + 2,
+        row: row,
+        display: entry.display,
+      };
   });
   const updates = [],
     appends = [];
@@ -2665,7 +3436,7 @@ function upsertAnalysisRecords(records) {
       appends.push(analysisRecordToRow(record, map));
       return;
     }
-    const current = analysisRowToRecord(found.row, map);
+    const current = analysisRowToRecord(found.row, map, found.display);
     const combined = mergeAnalysisRecords([current, record])[0];
     if (record.status === "종료" || current.status !== "종료")
       combined.status = record.status;
@@ -2760,14 +3531,19 @@ function readAnalysisRecords() {
   );
   if (!range) return [];
   const rows = range.getValues();
+  const displayRows = range.getDisplayValues();
   return rows
-    .filter(function (row) {
+    .map(function (row, index) {
+      return { values: row, display: displayRows[index] };
+    })
+    .filter(function (entry) {
+      const row = entry.values;
       return row.some(function (value) {
         return value !== "" && value !== null;
       });
     })
-    .map(function (row) {
-      return analysisRowToRecord(row, map);
+    .map(function (entry) {
+      return analysisRowToRecord(entry.values, map, entry.display);
     });
 }
 
@@ -3140,25 +3916,8 @@ function safeSheetRows(name, maxRows) {
 }
 
 function serializeSheetDate(value, includeTime) {
-  if (!value) return "";
-  if (typeof value === "string") {
-    const dateOnly = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (dateOnly) {
-      return (
-        dateOnly[1] +
-        "-" +
-        dateOnly[2] +
-        "-" +
-        dateOnly[3] +
-        (includeTime ? " 00:00" : "")
-      );
-    }
-  }
-  const date = value instanceof Date ? value : new Date(value);
-  if (isNaN(date.getTime())) return "";
-  return Utilities.formatDate(
-    date,
-    TZ,
+  return fmtDate(
+    value,
     includeTime ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd",
   );
 }
@@ -3513,7 +4272,8 @@ function collectOutbreak() {
       if (/종료|해제/.test(status) || !/^진행중$/.test(status)) return;
       const start = asKstDate(row[startIndex]);
       const end = asKstDate(row[endIndex]);
-      const content = String(row[contentIndex] || "").trim();
+      const rawContent = String(row[contentIndex] || "").trim();
+      const content = normalizeIncidentText(rawContent);
       if (!start || !content) {
         recordAnalysisReject("대구교통 돌발", {
           title: content || "공식 돌발정보",
@@ -3524,7 +4284,13 @@ function collectOutbreak() {
       const category = String(row[categoryIndex] || "").trim();
       let type = category === "사고" ? "사고" : category;
       if (type === "날씨") type = "통제";
-      const text = content + " " + row[startIndex] + " " + (row[endIndex] || "");
+      type = classifyIncident(content, type);
+      const text =
+        content +
+        " " +
+        formatSheetDateTime(start) +
+        " " +
+        (end ? formatSheetDateTime(end) : "");
       const location = extractIncidentLocation(text, false);
       if (!isSpecificIncidentRoad(location)) {
         recordAnalysisReject("대구교통 돌발", {
@@ -3547,20 +4313,19 @@ function collectOutbreak() {
       record.section = location.section;
       record.startDateTime = formatAnalysisDateTime(start);
       record.endDateTime = end ? formatAnalysisDateTime(end) : "";
-      record.dailyStart = Utilities.formatDate(start, TZ, "HH:mm");
-      record.dailyEnd = end ? Utilities.formatDate(end, TZ, "HH:mm") : "";
+      record.dailyStart = fmtDate(start, "HH:mm");
+      record.dailyEnd = end ? fmtDate(end, "HH:mm") : "";
       record.status = "진행중";
       record.confidence = "상";
-      record.summary =
-        record.dailyStart +
-        (record.dailyEnd ? "~" + record.dailyEnd : "~ (종료 시까지)") +
-        " " +
-        record.road +
-        (record.section ? " " + record.section : "") +
-        " " +
-        type +
-        " — " +
-        content;
+      record.summary = buildAnalysisSummary(
+        type,
+        { road: record.road, section: record.section, evidence: content },
+        { startDate: asKstDate(record.startDateTime), endDate: asKstDate(record.endDateTime) },
+        { start: record.dailyStart, end: record.dailyEnd },
+        record.impact,
+      );
+      record.evidence = extractEvidence(text, type);
+      record.basis = "";
       record.dedupeKey = [
         record.road,
         record.startDateTime,
@@ -3835,6 +4600,26 @@ function collectAccidentsLegacy() {
         let initialText = item.title + " " + body;
         if (!keywordMatch(initialText, "유형_사고").length) return;
         filter.keyword++;
+        const titleReason = accidentArticleTitleRejectionReason(
+          item.title,
+          firstTwoSentences(body),
+        );
+        const titleLocation = extractVerifiedIncidentLocation(item.title);
+        if (
+          titleReason ||
+          !isVerifiedSpecificIncidentRoad(titleLocation) ||
+          !titleLocation.section
+        ) {
+          recordAnalysisReject(
+            src[0],
+            item,
+            titleReason ||
+              (!isVerifiedSpecificIncidentRoad(titleLocation)
+                ? "제목에 검증된 도로명 없음"
+                : "제목에 구체 구간 없음"),
+          );
+          return;
+        }
         const url = absoluteSourceUrl(item.link, src[0]);
         const needsDetail =
           !isDaeguIncidentText(initialText) ||
@@ -3871,6 +4656,7 @@ function collectAccidentsLegacy() {
       });
       selected.forEach(function (item) {
         const url = absoluteSourceUrl(item.link, src[0]);
+        const titleLocation = extractVerifiedIncidentLocation(item.title);
         let body = String(item.description || "");
         let combined = item.title + " " + body;
         let parsed = parseIncidentFacts(combined, item.date, now, "사고");
@@ -3910,6 +4696,9 @@ function collectAccidentsLegacy() {
           type: "사고",
         });
         if (record.confidence === "하") return;
+        record.road = titleLocation.road;
+        record.section = titleLocation.section;
+        record.summary = buildAccidentArticleSummary(item.title, titleLocation);
         if (!sourceSeen[record.dedupeKey]) {
           sourceSeen[record.dedupeKey] = true;
           filter.deduped++;
@@ -3988,16 +4777,6 @@ function collectAccidentsLegacy() {
   logRun("collect", "사고뉴스", count, write.added, errors.join(" / "));
   [
     [
-      "경북매일 사회",
-      cfg["소스URL_경북매일사회"],
-      "robots.txt 규칙이 모호해 자동 수집에서 제외했습니다.",
-    ],
-    [
-      "경북매일 경찰",
-      cfg["소스URL_경북매일경찰"],
-      "robots.txt 규칙이 모호해 자동 수집에서 제외했습니다.",
-    ],
-    [
       "대구교통포털",
       cfg["소스URL_대구교통포털"],
       "정적 공고 링크 구조를 확인할 수 없어 자동 수집에서 제외했습니다.",
@@ -4038,6 +4817,9 @@ function isDaeguIncidentText(text) {
   const source = String(text || "");
   return (
     /대구/.test(source) ||
+    /수성못|동성로|반월당|중앙네거리|금호JC|두류공원|국채보상운동기념공원|대구스타디움|엑스코|EXCO/.test(
+      source,
+    ) ||
     keywordMatch(source, "지역").length > 0 ||
     keywordMatch(source, "도로").length > 0
   );
@@ -4054,8 +4836,80 @@ function isSpecificIncidentRoad(location) {
   );
 }
 
+function isVerifiedSpecificIncidentRoad(location) {
+  const road = String((location && location.road) || "").trim();
+  return (
+    getVerifiedRoadValues().indexOf(road) >= 0 &&
+    isSpecificIncidentRoad(location)
+  );
+}
+
+function extractVerifiedIncidentLocation(text) {
+  const source = normalizeIncidentText(text);
+  const location = extractIncidentLocation(source, false, true);
+  if (!location.road) return location;
+  const area = source.match(
+    /[가-힣0-9·○]{2,16}(?:네거리|사거리|교차로|터널|IC|JC|대교|교|역|광장)(?:\s*(?:인근|부근|방면|일대|상행선|하행선))?/,
+  );
+  return {
+    road: location.road,
+    section: area ? area[0].trim() : "",
+    district: location.district,
+  };
+}
+
+function extractAccidentEvent(title) {
+  const source = normalizeIncidentText(title);
+  const match = source.match(
+    /교통사고|추돌|충돌|전복|접촉\s*사고|들이받\w*|역주행|사고\s*발생|숨져|숨진|사망|다쳐|부상|중상|경상|차량\s*화재|(?:차량|승용차|화물차|버스|트럭)[^.!?。]{0,12}추락|추락[^.!?。]{0,12}(?:차량|승용차|화물차|버스|트럭)/,
+  );
+  return match ? match[0].replace(/\s+/g, " ").trim() : "";
+}
+
+function accidentArticleTitleRejectionReason(title, opening, includeMissingTitle) {
+  const source = normalizeIncidentText(String(title || "") + " " + String(opening || ""));
+  const reasons = [];
+  if (
+    /수상|은상|금상|동상|대상|최우수|우수상|챌린지|공모전|발명|표창/.test(
+      source,
+    )
+  )
+    reasons.push("수상/발명 기사");
+  const nonEventMatches =
+    source.match(/위촉|임명|승진|인사|협약|캠페인|훈련|교육|간담회|출범|선정|기탁|후원|봉사|기부|개최|경진대회/g) || [];
+  if (nonEventMatches.length)
+    reasons.push("비사고 활동 기사: " + nonEventMatches.join(", "));
+  const preventionMatches =
+    source.match(/안전사고\s*예방|사고\s*(?:예방|방지|대비|줄이기|감소|다발|통계)|(?:화재|재난)\s*예방/g) || [];
+  if (preventionMatches.length)
+    reasons.push("예방·방지 맥락: " + preventionMatches.join(", "));
+  if (
+    /(?:소방|경찰)(?:서)?\s*[가-힣○]{2,5}\s*(?:소방교|소방장|소방위|소방사|소방경|경위|경감|경사|경장|경정|총경)|[가-힣○]{2,4}\s*(?:소방교|소방장|소방위|소방사|소방경|경위|경감|경사|경장|경정|총경)/.test(
+      String(title || ""),
+    )
+  )
+    reasons.push("사람 소개형 제목");
+  if (includeMissingTitle !== false && !extractAccidentEvent(title))
+    reasons.push("제목에 사고 사건 표현이 없음");
+  return reasons.join(" / ");
+}
+
+function buildAccidentArticleSummary(title, location) {
+  const event = extractAccidentEvent(title);
+  const place = [location && location.road, location && location.section]
+    .filter(Boolean)
+    .join(" ");
+  if (!event || !place) return "";
+  return place + " " + event + " — 해당 구간 주의";
+}
+
 function candidateArticleType(text) {
-  const source = String(text || "");
+  const source = normalizeIncidentText(text);
+  if (
+    /고장|정차|차량\s*정체/.test(source) &&
+    !/추돌|충돌|전복|접촉\s*사고|보행자\s*사고/.test(source)
+  )
+    return "차량 고장";
   const isNaturalHazard = /낙석|산사태|침수/.test(normalizeKeywordText(source));
   if (isNaturalHazard) {
     if (/통제\s*중|통행\s*제한/.test(source)) return "통제";
@@ -4076,18 +4930,169 @@ function candidateArticleType(text) {
   if (keywordMatch(source, "유형_사고").length) return "사고";
   if (hasEventKeyword || hasGatheringKeyword)
     return classifyIncident(source);
-  if (keywordMatch(source, "유형_공사").length) return "공사";
+  if (isRoadConstructionArticle(source)) return "공사";
   if (keywordMatch(source, "유형_통제").length) return "통제";
   return "";
 }
 
+function stripConstructionOrganizations(text) {
+  return String(text || "").replace(
+    /한국도로공사|한국전력공사|한국수자원공사|한국토지주택공사|토지주택공사|도시개발공사|지방공사|시설관리공단|관리공사|[가-힣]{2,12}시설관리공단/g,
+    " ",
+  );
+}
+
+function isRoadConstructionArticle(text) {
+  const source = stripConstructionOrganizations(normalizeIncidentText(text));
+  return (
+    /공사|포장|굴착|보수|점검/.test(source) &&
+    /도로|차로|구간|포장|굴착|노면|교량|터널/.test(source)
+  );
+}
+
+function getArticleTargetKeywords(text) {
+  const original = normalizeIncidentText(text);
+  const source = stripConstructionOrganizations(original);
+  const found = [];
+  ["유형_행사", "유형_집회", "유형_통제", "유형_공사"].forEach(
+    function (category) {
+      keywordMatch(source, category).forEach(function (keyword) {
+        if (found.indexOf(keyword) < 0) found.push(keyword);
+      });
+    },
+  );
+  if (/공사|공단/.test(original) && found.indexOf("공사") < 0)
+    found.push(/공단/.test(original) ? "공단" : "공사");
+  return found;
+}
+
+function extractCautionLocation(text) {
+  const location = extractIncidentLocation(text, false);
+  if (isSpecificIncidentRoad(location)) return location;
+  const source = normalizeIncidentText(text);
+  const match = source.match(
+    /수성못|동성로|엑스코|EXCO|두류공원|국채보상운동기념공원|대구스타디움|월드컵경기장|(?:[가-힣0-9·]{2,16})(?:광장|공원|못|전시장|박람회장|체육관|경기장|문화회관)/i,
+  );
+  return match
+    ? {
+        road: match[0],
+        section: /일원|주변/.test(source) ? "일원" : "",
+        district: "",
+        evidence: source,
+      }
+    : location;
+}
+
+function hasTrafficImpactEvidence(text) {
+  return /통제|우회|정체|고장|차량\s*정차|차로\s*(?:축소|감소|통제)|주차장.{0,12}혼잡|차량\s*진입\s*(?:제한|금지)|도로\s*점용|교통.{0,8}(?:영향|혼잡|불편)|서행/.test(
+    normalizeIncidentText(text),
+  );
+}
+
+function isMajorEventText(text) {
+  return /축제|마라톤|대회|퍼레이드|박람회|페스티벌|기념행사/.test(
+    normalizeIncidentText(text),
+  );
+}
+
+function formatCautionDate(value) {
+  const date = asKstDate(value);
+  if (!date) return "";
+  return (
+    fmtDate(date, "M/d") +
+    "(" +
+    koreanDay(date) +
+    ")"
+  );
+}
+
+function extractCautionTitle(title, type) {
+  const clean = normalizeIncidentText(title).replace(/^\[[^\]]+\]\s*/, "");
+  const match = clean.match(
+    /(?:제?\d+회\s*)?[^.!?。]{1,48}?(?:마라톤|대회|축제|페스티벌|퍼레이드|박람회|기념행사|집회|행진)/,
+  );
+  if (match) return match[0].trim();
+  return clean.substring(0, 60).trim() || type;
+}
+
+function buildArticleCautionSummary(title, type, record, location) {
+  if (type === "사고") return record.summary;
+  const eventTitle = extractCautionTitle(title, type);
+  const place = [location.road, location.section]
+    .filter(Boolean)
+    .join(" ");
+  const start = record.dailyDate || fmtDate(record.startDateTime);
+  const end = record.endDate || fmtDate(record.endDateTime) || start;
+  let date = formatCautionDate(start);
+  if (end && end !== start)
+    date += "~" + formatCautionDate(end);
+  const time =
+    record.dailyStart
+      ? record.dailyStart +
+        (record.dailyEnd ? "~" + record.dailyEnd : "")
+      : "";
+  const impact =
+    record.type === "차량 고장"
+      ? "차량 고장으로 해당 구간 서행이 예상됩니다"
+      : /차량\s*진입\s*(?:제한|금지)/.test(record.evidence || "")
+        ? "차량 진입 제한"
+        : /차로\s*(?:축소|감소)/.test(record.evidence || "")
+          ? "차로 축소"
+          : record.impact === "영향 확인 필요"
+            ? ""
+            : record.impact;
+  return [
+    eventTitle + (place ? " — " + place : ""),
+    [date, time].filter(Boolean).join(" "),
+    impact,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 function articleRejectionReason(item, type, now, exposureHours, horizonDays) {
-  const title = String(item.title || "");
-  const body = String(item.description || "");
+  const title = normalizeIncidentText(item.title);
+  const body = normalizeIncidentText(item.description);
   const opening = firstTwoSentences(body);
   const openingText = title + " " + opening;
   const wholeText = title + " " + body;
   const published = asKstDate(item.date);
+  if (type !== "사고") {
+    const irrelevant = openingText.match(
+      /계약|서류|서식|협약|MOU|채용|인사|시상|표창|지원사업|보조금|예산|조례|의회|간담회|업무\s*협약|공모|선발/i,
+    );
+    if (irrelevant && !hasTrafficImpactEvidence(openingText))
+      return "교통 무관: 제외 키워드 " + irrelevant[0];
+    if (type === "공사" && !isRoadConstructionArticle(wholeText))
+      return "도로 공사 근거 없음";
+    if (!isDaeguIncidentText(openingText))
+      return "대구 지역 근거 없음";
+    const facts = parseIncidentFacts(
+      wholeText,
+      item.date,
+      now,
+      type,
+      false,
+    );
+    const location = extractCautionLocation(wholeText);
+    if (!facts.startDate) return "일정 불명";
+    if (facts.endDate && fmtDate(facts.endDate) < fmtDate(now))
+      return "지난 일정";
+    if (
+      (asKstDate(facts.startDate).getTime() -
+        asKstDate(fmtDate(now)).getTime()) /
+        86400000 >
+      horizonDays
+    )
+      return "3주 범위 초과";
+    if (!location.road) return "도로·장소 불명";
+    if (!hasTrafficImpactEvidence(wholeText)) {
+      if (type === "행사" && isMajorEventText(title + " " + wholeText))
+        return "대형 행사 한 줄";
+      return "교통 영향 근거 없음";
+    }
+    return "";
+  }
   if (type === "사고") {
     if (
       /백신|보관|캠퍼스|학교|대학|산업재해|작업\s*중|폭발|가스|실험|안전사고|낙상|(?:건물|공장|아파트|주택)[^.!?。]{0,20}화재|화재[^.!?。]{0,20}(?:건물|공장|아파트|주택)|(?:건물|공사장|아파트|옥상)[^.!?。]{0,20}추락|추락[^.!?。]{0,20}(?:건물|공사장|아파트|옥상)/i.test(
@@ -4095,6 +5100,12 @@ function articleRejectionReason(item, type, now, exposureHours, horizonDays) {
       )
     )
       return "교통사고 아님";
+    const contentReason = accidentArticleTitleRejectionReason(
+      title,
+      opening,
+      false,
+    );
+    if (contentReason) return contentReason;
     if (
       !/차량|승용차|트럭|화물차|버스|오토바이|택시|도로|차로|교차로|고속도로|IC|추돌|충돌|전복/.test(
         wholeText,
@@ -4112,6 +5123,8 @@ function articleRejectionReason(item, type, now, exposureHours, horizonDays) {
       )
     )
       return "복구/과거";
+    const titleReason = accidentArticleTitleRejectionReason(title, opening);
+    if (titleReason) return titleReason;
     if (
       /낙석|산사태|침수/.test(wholeText) &&
       !/통제\s*중|통행\s*제한/.test(wholeText)
@@ -4128,9 +5141,10 @@ function articleRejectionReason(item, type, now, exposureHours, horizonDays) {
       ).test(openingText)
     )
       return "현재/오늘 사고 시점 불명";
-    const location = extractIncidentLocation(wholeText, false);
-    if (!isSpecificIncidentRoad(location) || !location.section)
-      return "도로 불명";
+    const location = extractVerifiedIncidentLocation(title);
+    if (!isVerifiedSpecificIncidentRoad(location))
+      return "제목에 검증된 도로명 없음";
+    if (!location.section) return "도로 불명";
     return "";
   }
 
@@ -4182,6 +5196,118 @@ function recordAnalysisReject(source, item, reason) {
     absoluteSourceUrl(item.link, source || item.source),
     reason,
   ]);
+}
+
+function makeAnalysisAuditEntry(item, source, keywords, verdict, reason, now) {
+  return [
+    fmtDateTime(now || nowKst()),
+    String(item.title || "").substring(0, 180),
+    String(source || item.source || ""),
+    item.date ? fmtDateTime(item.date) : "",
+    (keywords || []).join(", "),
+    verdict || "제외",
+    reason || "",
+  ];
+}
+
+function setCandidateAudit(candidate, verdict, reason) {
+  if (!candidate.auditRow) return;
+  candidate.auditRow[3] = candidate.item.date
+    ? fmtDateTime(candidate.item.date)
+    : "";
+  candidate.auditRow[4] = getArticleTargetKeywords(
+    candidate.item.title + " " + String(candidate.item.description || ""),
+  ).join(", ");
+  candidate.auditRow[5] = verdict;
+  candidate.auditRow[6] = reason || "";
+}
+
+function appendAnalysisAudit(entries, referenceNow) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName("analysis_audit");
+  if (!sheet) throw new Error("analysis_audit 탭이 없습니다. setupSheets()를 실행하세요.");
+  if (sheet.getLastRow() === 0)
+    writeValuesSafe(sheet, 1, 1, [HEADERS.analysis_audit], "audit:header");
+  const now = asKstDate(referenceNow) || nowKst();
+  const cutoff = fmtDate(addCalendarDays(asKstDate(fmtDate(now)), -6));
+  const previous = [];
+  if (sheet.getLastRow() > 1) {
+    const range = safeRange(
+      sheet,
+      2,
+      1,
+      sheet.getLastRow() - 1,
+      HEADERS.analysis_audit.length,
+      "audit:read",
+    );
+    if (range)
+      range.getValues().forEach(function (row) {
+        const published = asKstDate(row[3]);
+        if (published && fmtDate(published) >= cutoff) previous.push(row);
+      });
+  }
+  const seen = {};
+  previous.forEach(function (row) {
+    seen[String(row[2]) + "|" + String(row[1]) + "|" + String(row[3])] = true;
+  });
+  (entries || []).forEach(function (row) {
+    const key = String(row[2]) + "|" + String(row[1]) + "|" + String(row[3]);
+    if (row[3] && fmtDate(row[3]) >= cutoff && !seen[key]) {
+      previous.push(row);
+      seen[key] = true;
+    }
+  });
+  const retained = previous.slice(-2000);
+  if (sheet.getLastRow() > 1) {
+    const old = safeRange(
+      sheet,
+      2,
+      1,
+      sheet.getLastRow() - 1,
+      HEADERS.analysis_audit.length,
+      "audit:clear",
+    );
+    if (old) old.clearContent();
+  }
+  if (
+    !writeValuesSafe(
+      sheet,
+      1,
+      1,
+      [HEADERS.analysis_audit].concat(retained),
+      "audit:write",
+    )
+  )
+    throw new Error("analysis_audit 탭 저장에 실패했습니다.");
+  logRun("audit", "analysis_audit", entries ? entries.length : 0, retained.length,
+    "최근 7일치 유지");
+  return retained.length;
+}
+
+function auditRecall() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName("analysis_audit");
+  if (!sheet || sheet.getLastRow() < 2)
+    return { count: 0, rows: [], message: "최근 수집 감사 데이터가 없습니다." };
+  const now = nowKst();
+  const cutoff = fmtDate(addCalendarDays(asKstDate(fmtDate(now)), -6));
+  const range = safeRange(
+    sheet,
+    2,
+    1,
+    sheet.getLastRow() - 1,
+    HEADERS.analysis_audit.length,
+    "auditRecall:read",
+  );
+  const rows = range ? range.getValues() : [];
+  const recent = rows.filter(function (row) {
+    const date = asKstDate(row[3]);
+    return date && fmtDate(date) >= cutoff;
+  }).sort(function (a, b) {
+    return String(b[0]).localeCompare(String(a[0]));
+  });
+  recent.slice(0, 20).forEach(function (row, index) {
+    console.log("[auditRecall:" + (index + 1) + "] " + JSON.stringify(row));
+  });
+  return { count: recent.length, rows: recent.slice(0, 20) };
 }
 
 function flushAnalysisRejects() {
@@ -4276,16 +5402,32 @@ function collectAccidents() {
     ["영남일보 사회", cfg["소스URL_영남"], "html"],
   ];
   const candidates = [];
+  const auditEntries = [];
   const errors = [];
   let fetched = 0;
   sources.forEach(function (source) {
     const label = source[0];
     const url = source[1];
     if (!url) {
+      const reason = "소스 '" + label + "'의 주소가 설정되지 않았습니다";
       COLLECTION_ISSUES.sourceResults.push({
         source: label,
         ok: false,
-        reason: "config URL 미설정",
+        reason: reason,
+      });
+      logRun("source", label, 0, 0, reason);
+      return;
+    }
+    const robots = checkRobots(url, label);
+    if (!robots.allowed) {
+      logRun("source", label, 0, 0, "robots 차단: " + robots.reason);
+      COLLECTION_ISSUES.sourceResults.push({
+        source: label,
+        ok: false,
+        skipped: true,
+        url: url,
+        robots: robots,
+        reason: "robots 차단: " + robots.reason,
       });
       return;
     }
@@ -4336,9 +5478,25 @@ function collectAccidents() {
       items.forEach(function (item) {
         item.source = label;
         item.link = absoluteSourceUrl(item.link, label);
-        const type = candidateArticleType(item.title + " " + item.description);
-        if (!type) return;
-        candidates.push({ item: item, source: label, type: type });
+        const text = item.title + " " + String(item.description || "");
+        const type = candidateArticleType(text);
+        const keywords = getArticleTargetKeywords(text);
+        if (!type && !keywords.length) return;
+        const candidate = {
+          item: item,
+          source: label,
+          type: type || "기타",
+          auditRow: makeAnalysisAuditEntry(
+            item,
+            label,
+            keywords,
+            "제외",
+            "미판정",
+            now,
+          ),
+        };
+        auditEntries.push(candidate.auditRow);
+        candidates.push(candidate);
       });
       logRun(
         "source",
@@ -4369,34 +5527,40 @@ function collectAccidents() {
     for (let page = 1; page <= 3; page++) {
       const url = mbcBase.replace(/\/+$/, "") + "/" + page;
       try {
-        const items = parseMbcList(safeFetch(url).getContentText("UTF-8"), url);
+        const response = safeFetch(url);
+        const body = response.getContentText("UTF-8");
+        const items = parseMbcList(body, url);
         mbcCount += items.length;
+        logRun("source_page", "대구MBC " + page, items.length, body.length,
+          "HTTP " + response.getResponseCode() + "; 응답길이=" + body.length);
         fetched += items.length;
         items.forEach(function (item) {
           item.source = "대구MBC";
-          const type = candidateArticleType(item.title + " " + item.description);
-          if (type) candidates.push({ item: item, source: "대구MBC", type: type });
+          const text = item.title + " " + String(item.description || "");
+          const type = candidateArticleType(text);
+          const keywords = getArticleTargetKeywords(text);
+          if (!type && !keywords.length) return;
+          const candidate = {
+            item: item,
+            source: "대구MBC",
+            type: type || "기타",
+            auditRow: makeAnalysisAuditEntry(
+              item,
+              "대구MBC",
+              keywords,
+              "제외",
+              "미판정",
+              now,
+            ),
+          };
+          auditEntries.push(candidate.auditRow);
+          candidates.push(candidate);
         });
       } catch (e) {
         mbcFailed = true;
         errors.push("대구MBC " + page + ": " + e.message);
         logRun("source", "대구MBC 목록 " + page, 0, 0, e.message);
       }
-      [
-        ["경북매일 사회", cfg["소스URL_경북매일사회"]],
-        ["경북매일 경찰", cfg["소스URL_경북매일경찰"]],
-      ].forEach(function (source) {
-        const reason =
-          "robots.txt에 User-agent: * Disallow: / 규칙이 있어 요청하지 않았습니다.";
-        logRun("source", source[0], 0, 0, reason);
-        COLLECTION_ISSUES.sourceResults.push({
-          source: source[0],
-          ok: false,
-          skipped: true,
-          url: source[1],
-          reason: reason,
-        });
-      });
     }
     COLLECTION_ISSUES.sourceResults.push({
       source: "대구MBC",
@@ -4408,9 +5572,26 @@ function collectAccidents() {
 
   const seenLinks = {};
   const uniqueCandidates = candidates.filter(function (candidate) {
-    const link = candidate.item.link;
-    if (!link || seenLinks[link]) return false;
-    seenLinks[link] = true;
+    const link = absoluteSourceUrl(candidate.item.link, candidate.source);
+    if (!link) {
+      setCandidateAudit(candidate, "제외", "기사 링크를 확인할 수 없음");
+      logRun("list_link_block", "목록 링크 차단", 0, 0,
+        "source=" + candidate.source + "; title=" + candidate.item.title);
+      return false;
+    }
+    if (!isArticleUrl(link, candidate.source)) {
+      setCandidateAudit(candidate, "제외", "목록 링크 차단");
+      logRun("list_link_block", "목록 링크 차단", 0, 0,
+        "source=" + candidate.source + "; link=" + link);
+      return false;
+    }
+    candidate.item.link = link;
+    const sourceKey = candidate.source + "|" + link;
+    if (!sourceKey || seenLinks[sourceKey]) {
+      setCandidateAudit(candidate, "제외", "중복 기사");
+      return false;
+    }
+    seenLinks[sourceKey] = true;
     return true;
   });
   uniqueCandidates.sort(function (a, b) {
@@ -4438,16 +5619,21 @@ function collectAccidents() {
   uniqueCandidates.forEach(function (candidate) {
     const item = candidate.item;
     const source = candidate.source;
-    let text = item.title + " " + String(item.description || "");
-    let location = extractIncidentLocation(text, false);
+    let text = normalizeIncidentText(
+      item.title + " " + String(item.description || ""),
+    );
+    let location =
+      candidate.type === "사고"
+        ? extractVerifiedIncidentLocation(item.title)
+        : extractCautionLocation(text);
     let facts = parseIncidentFacts(text, item.date, now, candidate.type, false);
     const needDetail =
       !item.date ||
-      !isDaeguIncidentText(firstTwoSentences(text)) ||
-      !isSpecificIncidentRoad(location) ||
-      (candidate.type === "사고" && !parseIncidentTime(text).start) ||
       (candidate.type !== "사고" &&
-        !keywordMatch(text, "유형_통제").length);
+        (!isDaeguIncidentText(firstTwoSentences(text)) ||
+          !(isSpecificIncidentRoad(location) || location.road) ||
+          !hasTrafficImpactEvidence(text))) ||
+      (candidate.type === "사고" && !parseIncidentTime(text).start);
     if (needDetail && canFetchDetail() && item.link) {
       try {
         const response = safeFetchDetail(item.link);
@@ -4455,8 +5641,13 @@ function collectAccidents() {
           const detail = extractArticleDetails(response.getContentText("UTF-8"));
           if (detail.publishedAt) item.date = detail.publishedAt;
           if (detail.body) item.description = detail.body;
-          text = item.title + " " + String(item.description || "");
-          location = extractIncidentLocation(text, false);
+          text = normalizeIncidentText(
+            item.title + " " + String(item.description || ""),
+          );
+          location =
+            candidate.type === "사고"
+              ? extractVerifiedIncidentLocation(item.title)
+              : extractCautionLocation(text);
           facts = parseIncidentFacts(text, item.date, now, candidate.type, false);
         }
       } catch (e) {
@@ -4471,6 +5662,13 @@ function collectAccidents() {
       exposureHours,
       horizonDays,
     );
+    if (reason && reason !== "대형 행사 한 줄") {
+      setCandidateAudit(candidate, "제외", reason);
+      recordAnalysisReject(source, item, reason);
+      return;
+    }
+    if (reason === "대형 행사 한 줄")
+      setCandidateAudit(candidate, "대형 행사 한 줄", "통제 언급 없이 날짜·장소 확인");
     const openingText =
       String(item.title || "") + " " + firstTwoSentences(item.description);
     if (isDaeguIncidentText(openingText)) filter.daegu++;
@@ -4481,7 +5679,7 @@ function collectAccidents() {
         )
       )
         filter.trafficAccident++;
-      if (isSpecificIncidentRoad(location)) filter.roadKnown++;
+      if (isVerifiedSpecificIncidentRoad(location)) filter.roadKnown++;
       if (
         item.date &&
         fmtDate(item.date) === fmtDate(now) &&
@@ -4491,13 +5689,23 @@ function collectAccidents() {
       )
         filter.current++;
     }
-    if (reason) {
-      recordAnalysisReject(source, item, reason);
-      return;
+    if (
+      candidate.type === "사고" ||
+      candidate.type === "공사" ||
+      hasTrafficImpactEvidence(text)
+    ) {
+      if (!isSpecificIncidentRoad(location))
+        location = extractIncidentLocation(text, false);
     }
-    if (!isSpecificIncidentRoad(location))
-      location = extractIncidentLocation(text, false);
-    if (!isSpecificIncidentRoad(location)) {
+    if (
+      !location.road ||
+      ((candidate.type === "사고" || candidate.type === "공사" ||
+        hasTrafficImpactEvidence(text)) &&
+        !(candidate.type === "사고"
+          ? isVerifiedSpecificIncidentRoad(location)
+          : isSpecificIncidentRoad(location)))
+    ) {
+      setCandidateAudit(candidate, "제외", "도로·장소 불명");
       recordAnalysisReject(source, item, "도로 불명");
       return;
     }
@@ -4507,42 +5715,48 @@ function collectAccidents() {
       link: item.link,
       publishedAt: item.date,
       referenceNow: now,
-      type: candidate.type,
+      type: candidate.type === "기타"
+        ? classifyIncident(text)
+        : candidate.type,
       learnRoads: false,
     });
-    record.type = candidate.type;
+    record.type = candidate.type === "기타"
+      ? classifyIncident(text)
+      : candidate.type;
     record.road = location.road;
     record.section = location.section;
     record.status = analysisStatusAt(record, now);
     if (candidate.type === "사고" && record.confidence === "하") {
+      setCandidateAudit(candidate, "제외", "필수 사고 정보 부족");
       recordAnalysisReject(source, item, "필수 사고 정보 부족");
       return;
     }
     if (candidate.type !== "사고") record.confidence = "상";
-    record.summary = buildAnalysisSummary(
+    record.title = normalizeIncidentText(item.title);
+    record.summary = candidate.type === "사고"
+      ? buildAccidentArticleSummary(item.title, location)
+      : buildArticleCautionSummary(
+      item.title,
       record.type,
-      { road: record.road, section: record.section, evidence: text },
-      {
-        startDate: record.startDateTime
-          ? asKstDate(record.startDateTime)
-          : record.dailyDate
-            ? asKstDate(record.dailyDate)
-            : null,
-        endDate: record.endDateTime
-          ? asKstDate(record.endDateTime)
-          : record.endDate
-            ? asKstDate(record.endDate)
-            : null,
-      },
-      {
-        start: record.dailyStart,
-        end: record.dailyEnd,
-        label: record.timeLabel,
-        allDay: record.allDay,
-      },
-      record.impact,
+      record,
+      location,
     );
-    record.evidence = extractEvidence(text, candidate.type).substring(0, 240);
+    record.evidence = extractEvidence(text, record.type).substring(0, 120);
+    if (candidate.type !== "사고" && !record.evidence) {
+      setCandidateAudit(candidate, "제외", "근거 문장(날짜·장소·교통영향) 없음");
+      recordAnalysisReject(
+        source,
+        item,
+        "근거 문장(날짜·장소·교통영향) 없음",
+      );
+      return;
+    }
+    record.basis = facts.basis || "";
+    setCandidateAudit(
+      candidate,
+      reason === "대형 행사 한 줄" ? "대형 행사 한 줄" : "카드",
+      reason === "대형 행사 한 줄" ? "통제 언급 없이 날짜·장소 확인" : "",
+    );
     learnRoadKeywords(text, "분석");
     accepted.push(record);
     filter.deduped++;
@@ -4580,6 +5794,8 @@ function collectAccidents() {
     logRun("accident_filter", "전체:" + stage[0], stage[1], stage[1], "");
   });
   flushAnalysisRejects();
+  appendAnalysisAudit(auditEntries, now);
+  auditRecall();
   logRun(
     "collect",
     "뉴스·돌발 분석",
@@ -4607,6 +5823,7 @@ function isRecentPublished(value, hours, referenceNow) {
 function isCurrentAccidentRecord(record, referenceNow, hours) {
   const now = asKstDate(referenceNow) || nowKst();
   const published = asKstDate(record && record.publishedAt);
+  const location = extractVerifiedIncidentLocation(record && record.title);
   const evidence = String(
     (record && record.title ? record.title + " " : "") +
       ((record && record.evidence) || ""),
@@ -4615,7 +5832,12 @@ function isCurrentAccidentRecord(record, referenceNow, hours) {
     !!published &&
     fmtDate(published) === fmtDate(now) &&
     isRecentPublished(published, hours, now) &&
-    isSpecificIncidentRoad({ road: record && record.road }) &&
+    !accidentArticleTitleRejectionReason(
+      record && record.title,
+      record && record.evidence,
+    ) &&
+    isVerifiedSpecificIncidentRoad(location) &&
+    !!location.section &&
     !/복구(?:\s*완료)?|재개통|통행\s*재개|정상화|해제|지난|사고\s*이후|재발\s*방지|대책\s*마련|피해\s*복구|발생했던/.test(
       evidence,
     )
@@ -4726,6 +5948,26 @@ function collectMbcAccidentItems(now, exposureHours) {
     let text = item.title + " " + item.description;
     if (!keywordMatch(text, "유형_사고").length) return;
     keywordCount++;
+    const titleReason = accidentArticleTitleRejectionReason(
+      item.title,
+      firstTwoSentences(item.description),
+    );
+    const titleLocation = extractVerifiedIncidentLocation(item.title);
+    if (
+      titleReason ||
+      !isVerifiedSpecificIncidentRoad(titleLocation) ||
+      !titleLocation.section
+    ) {
+      recordAnalysisReject(
+        item.source,
+        item,
+        titleReason ||
+          (!isVerifiedSpecificIncidentRoad(titleLocation)
+            ? "제목에 검증된 도로명 없음"
+            : "제목에 구체 구간 없음"),
+      );
+      return;
+    }
     if (!isDaeguIncidentText(text)) return;
     regionCount++;
     if (!item.date || !isRecentPublished(item.date, exposureHours, now)) return;
@@ -4756,6 +5998,9 @@ function collectMbcAccidentItems(now, exposureHours) {
       type: "사고",
     });
     if (record.confidence === "하") return;
+    record.road = titleLocation.road;
+    record.section = titleLocation.section;
+    record.summary = buildAccidentArticleSummary(item.title, titleLocation);
     if (unique[record.dedupeKey]) {
       const index = records.findIndex(function (existing) {
         return existing.dedupeKey === record.dedupeKey;
@@ -5058,18 +6303,26 @@ function collectAll() {
 function runDaily() {
   const started = Date.now();
   FETCH_CALLS = 0;
+  SPEED_FETCH_CALLS = 0;
   DETAIL_FETCHES = 0;
   LAST_FETCH_AT = 0;
   LAST_FETCH_BY_HOST = {};
   const before = FETCH_CALLS;
   let events = { count: 0, error: "" },
-    laws = { count: 0, error: "" };
+    laws = { count: 0, error: "" },
+    speed = { count: 0, error: "" };
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000))
     throw new Error(
       "다른 수집 작업이 실행 중입니다. 잠시 뒤 다시 시도해 주세요.",
     );
   try {
+    try {
+      speed = collectSpeedBaseline();
+    } catch (e) {
+      speed = { count: 0, error: e.message };
+      logRun("collect", "속도 소스 오류(runDaily)", 0, 0, e.message);
+    }
     try {
       events = collectEvents();
     } catch (e) {
@@ -5088,7 +6341,7 @@ function runDaily() {
     } catch (e) {
       logRun("cache", "runDaily", 0, 0, e.message);
     }
-    return { events: events, laws: laws };
+    return { events: events, laws: laws, speed: speed };
   } catch (e) {
     logRun("collect", "runDaily", 0, 0, e.message);
     throw e;
@@ -5098,7 +6351,14 @@ function runDaily() {
       "runDaily",
       started,
       FETCH_CALLS - before,
-      "events=" + events.count + "; laws=" + laws.count,
+      "events=" +
+        events.count +
+        "; laws=" +
+        laws.count +
+        "; speed=" +
+        (speed.rows || 0) +
+        "; speedError=" +
+        (speed.error || ""),
     );
   }
 }
@@ -5149,13 +6409,21 @@ function recordQuotaMetric(job, startedAt, fetchCalls, details) {
 function runCollectWork() {
   const started = Date.now();
   FETCH_CALLS = 0;
+  SPEED_FETCH_CALLS = 0;
   DETAIL_FETCHES = 0;
   LAST_FETCH_AT = 0;
   LAST_FETCH_BY_HOST = {};
   resetCollectionIssues();
   let traffic = { count: 0, error: "" },
-    news = { count: 0, error: "" };
+    news = { count: 0, error: "" },
+    speed = { count: 0, error: "" };
   try {
+    try {
+      speed = collectSpeedToday();
+    } catch (e) {
+      speed = { count: 0, error: e.message };
+      logRun("collect", "속도 소스 오류(runCollect)", 0, 0, e.message);
+    }
     try {
       traffic = collectTraffic();
     } catch (e) {
@@ -5191,6 +6459,7 @@ function runCollectWork() {
     const result = {
       trafficCount: traffic.count,
       newsCount: news.count,
+      speed: speed,
       preview: preview.map(function (item) {
         return item.text;
       }),
@@ -5202,7 +6471,8 @@ function runCollectWork() {
       analysisRejects: COLLECTION_ISSUES.analysisRejects.length,
       sources: COLLECTION_ISSUES.sourceResults,
       fetchCalls: FETCH_CALLS,
-      fetchCeiling: MAX_SOURCE_FETCHES,
+      speedFetchCalls: SPEED_FETCH_CALLS,
+      fetchCeiling: MAX_SOURCE_FETCHES + 1,
       durationSec: Math.round((Date.now() - started) / 1000),
     };
     console.log("[runCollect] " + JSON.stringify(result));
@@ -5221,7 +6491,11 @@ function runCollectWork() {
       "; missingNewsLocation=" +
       COLLECTION_ISSUES.missingNewsLocation +
       "; detailFetchErrors=" +
-      COLLECTION_ISSUES.detailFetchErrors;
+      COLLECTION_ISSUES.detailFetchErrors +
+      "; speed=" +
+      (speed.rows || 0) +
+      "; speedError=" +
+      (speed.error || "");
     recordQuotaMetric("runCollect", started, FETCH_CALLS, detail);
   }
 }
@@ -5403,12 +6677,1383 @@ function isHoliday(date) {
   return false;
 }
 
+function getSpeedConfiguredRoads() {
+  const cfg = getConfig();
+  if (cfg["주요도로"] === undefined) return SPEED_ROADS.slice();
+  return String(cfg["주요도로"])
+    .split(",")
+    .map(function (road) {
+      return road.trim();
+    })
+    .filter(Boolean);
+}
+
+function speedRoadDisplayName(road) {
+  const names = {
+    지산로동대구로: "지산로·동대구로",
+    월배로성당로: "월배로·성당로",
+    상화로앞산순환로: "상화로·앞산순환로",
+    공항로팔공로: "공항로·팔공로",
+  };
+  return names[road] || road;
+}
+
+function speedDateOffset(value, offset) {
+  const date = asKstDate(value);
+  if (!date) throw new Error("속도 조회 날짜가 올바르지 않습니다: " + value);
+  return fmtDate(new Date(date.getTime() + offset * 86400000));
+}
+
+function speedDateParameter(value) {
+  return fmtDate(value).replace(/-/g, "");
+}
+
+function speedStopProperty() {
+  return PropertiesService.getScriptProperties();
+}
+
+function isSpeedStoppedToday() {
+  if (SPEED_STOP_TODAY) return true;
+  const state = JSON.parse(
+    speedStopProperty().getProperty("speedStopState") || "null",
+  );
+  return !!(state && state.date === fmtDate(nowKst()));
+}
+
+function stopSpeedForToday(reason) {
+  const state = {
+    date: fmtDate(nowKst()),
+    at: fmtDateTime(nowKst()),
+    reason: String(reason || "속도 수집 중단"),
+  };
+  SPEED_STOP_TODAY = true;
+  logRun("speed_stop", "대구교통정보센터", 0, 0, JSON.stringify(state));
+  speedStopProperty().setProperty("speedStopState", JSON.stringify(state));
+  return state;
+}
+
+function logSpeedRobotsOnce(judgment) {
+  const date = fmtDate(nowKst());
+  const props = speedStopProperty();
+  if (props.getProperty("speedRobotsLoggedDate") === date) return;
+  logRun(
+    "speed_robots",
+    "대구교통정보센터",
+    judgment.allowed ? 1 : 0,
+    0,
+    "확인시각=" +
+      fmtDateTime(nowKst()) +
+      "; 주소=" +
+      judgment.url +
+      "; 허용=" +
+      judgment.allowed +
+      "; 근거=" +
+      judgment.reason,
+  );
+  props.setProperty("speedRobotsLoggedDate", date);
+}
+
+function ensureSpeedRobotsAllowed() {
+  const judgment = checkRobots(SPEED_ENDPOINT_URL, "속도정보");
+  logSpeedRobotsOnce(judgment);
+  const robotsUnavailable =
+    /robots\.txt 조회 실패/.test(judgment.reason || "") &&
+    !/HTTP 404\b/.test(judgment.reason || "");
+  const robotsRateLimited = /HTTP (403|429)\b/.test(judgment.reason || "");
+  if (!judgment.allowed || robotsUnavailable || robotsRateLimited) {
+    stopSpeedForToday("robots.txt에서 속도정보 요청이 차단됨: " + judgment.reason);
+    throw new Error("속도 수집 중단: " + judgment.reason);
+  }
+  return judgment;
+}
+
+function safeSpeedFetch(url, requestOptions) {
+  if (url !== SPEED_PAGE_URL && url !== SPEED_ENDPOINT_URL)
+    throw new Error("허용되지 않은 속도정보 URL입니다: " + url);
+  if (isSpeedStoppedToday())
+    throw new Error("오늘 속도 수집은 이미 중단되었습니다.");
+  if (SPEED_FETCH_CALLS >= MAX_SPEED_FETCHES_PER_RUN)
+    throw new Error(
+      "속도 수집 호출 상한(" + MAX_SPEED_FETCHES_PER_RUN + ")에 도달했습니다.",
+    );
+  const host = "car.daegu.go.kr";
+  const lastFetch = LAST_FETCH_BY_HOST[host] || 0;
+  const elapsed = Date.now() - lastFetch;
+  if (lastFetch && elapsed < 1000) Utilities.sleep(1000 - elapsed);
+  LAST_FETCH_AT = Date.now();
+  LAST_FETCH_BY_HOST[host] = LAST_FETCH_AT;
+  FETCH_CALLS++;
+  SPEED_FETCH_CALLS++;
+  const options = Object.assign(
+    {
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; DaeguTrafficBot/1.0)",
+      },
+    },
+    requestOptions || {},
+  );
+  const response = UrlFetchApp.fetch(url, options);
+  const code = response.getResponseCode();
+  if (code === 403 || code === 429) {
+    stopSpeedForToday("속도정보 HTTP " + code);
+    throw new Error("속도정보 HTTP " + code + "; 오늘 속도 수집을 중단합니다.");
+  }
+  if (code < 200 || code >= 300)
+    throw new Error("속도정보 HTTP " + code + " " + url);
+  return response;
+}
+
+function parseSpeedOptions(html, selectId) {
+  const escapedId = String(selectId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const select = String(html).match(
+    new RegExp(
+      "<select\\b[^>]*\\bid=[\\\"']" +
+        escapedId +
+        "[\\\"'][^>]*>([\\s\\S]*?)<\\/select>",
+      "i",
+    ),
+  );
+  if (!select) return [];
+  const options = [];
+  const optionPattern =
+    /<option\b[^>]*value=["']([^"']*)["'][^>]*>([\s\S]*?)<\/option>/gi;
+  let match;
+  while ((match = optionPattern.exec(select[1]))) {
+    options.push({
+      value: match[1],
+      label: match[2].replace(/<[^>]*>/g, "").trim(),
+    });
+  }
+  return options;
+}
+
+function parseSpeedInputTags(html) {
+  const inputs = [];
+  const pattern = /<input\b[^>]*>/gi;
+  let match;
+  while ((match = pattern.exec(String(html)))) {
+    const tag = match[0];
+    function attribute(name) {
+      const found = tag.match(
+        new RegExp("\\b" + name + "\\s*=\\s*[\\\"']([^\\\"']*)[\\\"']", "i"),
+      );
+      return found ? found[1] : "";
+    }
+    inputs.push({
+      type: attribute("type"),
+      name: attribute("name"),
+      value: attribute("value"),
+    });
+  }
+  return inputs;
+}
+
+function getSpeedRequestMetadata(html) {
+  const source = String(html);
+  const start = source.indexOf("function getYearlyFlowStats1()");
+  const end = source.indexOf("function getYearlyFlowStats2()", start);
+  const functionSource =
+    start >= 0
+      ? source.substring(start, end >= 0 ? end : start + 30000)
+      : "";
+  const endpointMatch = functionSource.match(
+    /url\s*:\s*["']([^"']+)["']/i,
+  );
+  const dataMatch = functionSource.match(/data\s*:\s*\{([^}]+)\}/i);
+  const parameterNames = [];
+  if (dataMatch) {
+    const namePattern = /([A-Za-z][A-Za-z0-9_]*)\s*:/g;
+    let match;
+    while ((match = namePattern.exec(dataMatch[1])))
+      parameterNames.push(match[1]);
+  }
+  const dispatch = source.match(
+    /if\s*\(\s*selectedValue\s*==\s*['"]Y['"]\s*\)\s*\{\s*getYearlyFlowStats1_group\(\);\s*\}\s*else\s*\{\s*getYearlyFlowStats1\(\);/i,
+  );
+  return {
+    method: /type\s*:\s*["']post["']/i.test(functionSource) ? "POST" : "",
+    endpoint: endpointMatch ? endpointMatch[1] : "",
+    parameterNames: parameterNames,
+    detailValueUsesAuthorizedEndpoint: !!dispatch,
+  };
+}
+
+function parseSpeedResponse(response, context) {
+  const text = response.getContentText("UTF-8");
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    stopSpeedForToday("속도정보 응답이 JSON이 아닙니다: " + e.message);
+    throw new Error("속도정보 응답 형식 변경: JSON 파싱 실패");
+  }
+  if (!parsed || !Array.isArray(parsed.result)) {
+    stopSpeedForToday("속도정보 JSON에 result 배열이 없습니다.");
+    throw new Error("속도정보 응답 형식 변경: result 배열 없음");
+  }
+  const invalidRow = parsed.result.some(function (row) {
+    return (
+      !row ||
+      typeof row !== "object" ||
+      row.ROAD_NM === undefined ||
+      row.DIRE_NM === undefined ||
+      row.SECTION_NM === undefined
+    );
+  });
+  if (invalidRow) {
+    stopSpeedForToday("속도정보 result 행의 필수 열이 변경되었습니다.");
+    throw new Error("속도정보 응답 형식 변경: 도로·방향·구간 열 없음");
+  }
+  return {
+    rows: parsed.result,
+    text: text,
+    bytes: Utilities.newBlob(text).getBytes().length,
+    context: context,
+  };
+}
+
+function requestSpeedRows(fromDate, toDate) {
+  ensureSpeedRobotsAllowed();
+  const payload = {
+    fac_sn: "",
+    use_yn: "",
+    cctv_no: speedDateParameter(fromDate),
+    module_size: speedDateParameter(toDate),
+  };
+  const started = Date.now();
+  const response = safeSpeedFetch(SPEED_ENDPOINT_URL, {
+    method: "post",
+    contentType: "application/x-www-form-urlencoded; charset=UTF-8",
+    headers: {
+      Referer: SPEED_PAGE_URL,
+    },
+    payload: payload,
+  });
+  const elapsed = (Date.now() - started) / 1000;
+  const result = parseSpeedResponse(
+    response,
+    fmtDate(fromDate) + "~" + fmtDate(toDate),
+  );
+  result.seconds = elapsed;
+  return result;
+}
+
+function summarizeSpeedProbeRows(rows, date, isHistorical) {
+  const overall = rows.filter(function (row) {
+    return String(row.SECTION_NM || "").trim() === "전 구간";
+  });
+  const names = {};
+  rows.forEach(function (row) {
+    if (row.ROAD_NM) names[String(row.ROAD_NM)] = true;
+  });
+  const nowHour = Number(fmtDateTime(nowKst()).substring(11, 13));
+  let zeroElapsed = 0,
+    zeroFuture = 0,
+    positive = 0,
+    segmentRows = 0;
+  rows.forEach(function (row) {
+    if (String(row.SECTION_NM || "").trim() !== "전 구간") {
+      segmentRows++;
+      return;
+    }
+    for (let hour = 0; hour < 24; hour++) {
+      const value = Number(row[("0" + hour).slice(-2)]);
+      if (!Number.isFinite(value)) continue;
+      if (value > 0) positive++;
+      else if (value === 0) {
+        if (!isHistorical && hour > nowHour) zeroFuture++;
+        else zeroElapsed++;
+      }
+    }
+  });
+  return {
+    date: date,
+    rows: rows.length,
+    roadCount: Object.keys(names).length,
+    overallRows: overall.length,
+    segmentRows: segmentRows,
+    dateFieldPresent: rows.some(function (row) {
+      return Object.keys(row).some(function (key) {
+        return /^(DATE|YYYYMMDD|일자|날짜)$/i.test(key);
+      });
+    }),
+    positiveHours: positive,
+    zeroElapsed: zeroElapsed,
+    zeroFuture: zeroFuture,
+  };
+}
+
+function compareSpeedRoadOptions(options) {
+  const available = options.map(function (option) {
+    return option.label;
+  });
+  return SPEED_ROAD_CANDIDATES.map(function (road) {
+    if (available.indexOf(road) >= 0)
+      return { road: road, result: "정확히 있음", listed: road };
+    const alias = SPEED_ROAD_ALIASES[road];
+    if (alias && available.indexOf(alias) >= 0)
+      return { road: road, result: "비슷한 이름", listed: alias };
+    return { road: road, result: "없음", listed: "" };
+  });
+}
+
+function probeSpeedRequest() {
+  FETCH_CALLS = 0;
+  SPEED_FETCH_CALLS = 0;
+  LAST_FETCH_AT = 0;
+  LAST_FETCH_BY_HOST = {};
+  if (isSpeedStoppedToday()) {
+    const stopped = speedStopProperty().getProperty("speedStopState") || "";
+    logRun("speed_probe", "중단", 0, 0, stopped);
+    return { available: false, stopped: stopped };
+  }
+  try {
+    const robots = ensureSpeedRobotsAllowed();
+    const pageStarted = Date.now();
+    const pageResponse = safeSpeedFetch(SPEED_PAGE_URL, { method: "get" });
+    const html = pageResponse.getContentText("UTF-8");
+    const pageSeconds = (Date.now() - pageStarted) / 1000;
+    const inputs = parseSpeedInputTags(html);
+    const classOptions = parseSpeedOptions(html, "win_sel");
+    const roadOptions = parseSpeedOptions(html, "road_fac_sn");
+    const metadata = getSpeedRequestMetadata(html);
+    const forms = html.match(/<form\b[^>]*>/gi) || [];
+    const csrfFields = inputs.filter(function (input) {
+      return /csrf|token/i.test(input.name);
+    });
+    const roadComparison = compareSpeedRoadOptions(roadOptions);
+    const requestInfo = {
+      method: metadata.method,
+      endpoint: metadata.endpoint,
+      parameters: metadata.parameterNames,
+      classification: "win_sel=1 (시간대별 속도정보)",
+      road: "road_fac_sn='' (전체)",
+      detail: "dsrcyn='' (상세보기; 허용된 응답의 전 구간 행만 집계에 사용)",
+      direction: "direction='' → use_yn='' (양방향)",
+      dateFields: "searchFromDate/searchToDate → cctv_no/module_size (yyyyMMdd)",
+      formCount: forms.length,
+      inputNames: inputs,
+      classOptions: classOptions,
+      roadOptions: roadOptions,
+      roadComparison: roadComparison,
+      csrfFields: csrfFields,
+      cookiesSent: false,
+      refererSent: true,
+      robots: robots,
+      pageBytes: Utilities.newBlob(html).getBytes().length,
+      pageSeconds: pageSeconds,
+    };
+    console.log("[probeSpeedRequest] 페이지 요청 확인 " + JSON.stringify(requestInfo));
+    logRun("speed_probe", "요청·가로목록", roadOptions.length, 0,
+      JSON.stringify(requestInfo));
+    if (
+      metadata.method !== "POST" ||
+      metadata.endpoint !== "/map/ajax/getYearlyFlowStats3" ||
+      !metadata.detailValueUsesAuthorizedEndpoint ||
+      metadata.parameterNames.join(",") !==
+        "fac_sn,use_yn,cctv_no,module_size"
+    ) {
+      stopSpeedForToday("페이지 요청 구조가 허용 범위와 다릅니다.");
+      return { available: false, request: requestInfo };
+    }
+    const today = fmtDate(nowKst());
+    const yesterday = speedDateOffset(today, -1);
+    const queries = [
+      { label: "오늘 하루", from: today, to: today, historical: false },
+      {
+        label: "어제 하루",
+        from: yesterday,
+        to: yesterday,
+        historical: true,
+      },
+      {
+        label: "어제~오늘 이틀",
+        from: yesterday,
+        to: today,
+        historical: false,
+      },
+    ];
+    const responses = [];
+    for (let index = 0; index < queries.length; index++) {
+      const query = queries[index];
+      const result = requestSpeedRows(query.from, query.to);
+      const summary = summarizeSpeedProbeRows(
+        result.rows,
+        query.from + "~" + query.to,
+        query.historical,
+      );
+      const detail = {
+        query: query.label,
+        from: query.from,
+        to: query.to,
+        status: 200,
+        seconds: result.seconds,
+        bytes: result.bytes,
+        rows: result.rows.length,
+        first3: index === 0 ? result.rows.slice(0, 3) : undefined,
+        summary: summary,
+      };
+      console.log("[probeSpeedRequest] " + JSON.stringify(detail));
+      logRun(
+        "speed_probe",
+        query.label,
+        result.rows.length,
+        result.bytes,
+        JSON.stringify(detail),
+      );
+      responses.push({ query: query, result: result, summary: summary });
+    }
+    const todayResult = responses[0].result;
+    const twoDayResult = responses[2].result;
+    const first = todayResult.rows[0] || {};
+    const hasDateRows = todayResult.rows.some(function (row) {
+      return Object.keys(row).some(function (key) {
+        return /^(DATE|YYYYMMDD|일자|날짜)$/i.test(key);
+      });
+    });
+    const report = {
+      available: true,
+      request: requestInfo,
+      todayRows: todayResult.rows.length,
+      twoDayRows: twoDayResult.rows.length,
+      dateFieldPresent: hasDateRows,
+      periodInterpretation: hasDateRows
+        ? "응답에 날짜별 행이 포함됩니다."
+        : "응답은 기간별 시간 평균입니다. 기준선은 날짜별 요청이 필요합니다.",
+      responseSeconds: responses.map(function (item) {
+        return item.result.seconds;
+      }),
+      responseBytes: responses.map(function (item) {
+        return item.result.bytes;
+      }),
+      responseFirstRowFields: Object.keys(first),
+      zeroCounts: responses.map(function (item) {
+        return item.summary;
+      }),
+      fetchCalls: FETCH_CALLS,
+      speedFetchCalls: SPEED_FETCH_CALLS,
+    };
+    console.log("[probeSpeedRequest] 최종 결과 " + JSON.stringify(report));
+    logRun("speed_probe", "완료", todayResult.rows.length, FETCH_CALLS,
+      JSON.stringify(report));
+    return report;
+  } catch (e) {
+    logRun("speed_probe", "실패", 0, FETCH_CALLS, e.message);
+    return { available: false, error: e.message, fetchCalls: FETCH_CALLS };
+  }
+}
+
 function koreanDay(date) {
   const parts = fmtDate(date).split("-");
   return ["일", "월", "화", "수", "목", "금", "토"][
     new Date(Date.UTC(+parts[0], +parts[1] - 1, +parts[2])).getUTCDay()
   ];
 }
+
+function getSpeedDayType(date) {
+  const day = koreanDay(date);
+  return day === "토" || day === "일" || isHoliday(date) ? "휴일" : "평일";
+}
+
+function speedMedian(values) {
+  if (!values.length) return "";
+  const sorted = values.slice().sort(function (a, b) {
+    return a - b;
+  });
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function speedPercentile(values, percentile) {
+  if (!values.length) return "";
+  const sorted = values.slice().sort(function (a, b) {
+    return a - b;
+  });
+  const index = Math.max(
+    0,
+    Math.min(sorted.length - 1, Math.ceil(percentile * sorted.length) - 1),
+  );
+  return sorted[index];
+}
+
+function speedConfigNumber(config, key, fallback, min, max) {
+  const value = Number(config[key]);
+  if (Number.isFinite(value) && value >= min && value <= max) return value;
+  logRun(
+    "speed_config",
+    key,
+    0,
+    0,
+    "잘못된 값 " + config[key] + "; 기본값 " + fallback + " 사용",
+  );
+  return fallback;
+}
+
+function analyzeSpeedValue(current, baseline, sampleCount, road, config) {
+  const speed = Number(current);
+  const usual = Number(baseline);
+  const samples = Number(sampleCount);
+  if (!Number.isFinite(speed) || speed <= 0)
+    return { status: "결측", judged: false, ratio: null };
+  if (!Number.isFinite(samples) || samples < 3 || !Number.isFinite(usual) || usual <= 0)
+    return { status: "비교 자료 부족", judged: false, ratio: null };
+  const slowRatio = speedConfigNumber(config, "서행기준비율", 0.85, 0, 1);
+  const jamRatio = speedConfigNumber(config, "정체기준비율", 0.70, 0, slowRatio);
+  const fastRoad = road === "신천대로" || road === "범안로";
+  const absolute = speedConfigNumber(
+    config,
+    fastRoad ? "정체절대속도_고속" : "정체절대속도_시내",
+    fastRoad ? 40 : 20,
+    0,
+    200,
+  );
+  const ratio = speed / usual;
+  let status;
+  if (speed < absolute) status = "정체";
+  else if (ratio >= slowRatio) status = "원활";
+  else if (ratio >= jamRatio) status = "서행";
+  else status = "정체";
+  return {
+    status: status,
+    judged: true,
+    ratio: ratio,
+    absoluteThreshold: absolute,
+  };
+}
+
+function speedHourLabel(hour) {
+  return Number.isInteger(Number(hour))
+    ? Number(hour) + "시 집계 기준"
+    : "";
+}
+
+function buildSpeedRoadStates(
+  configuredRoads,
+  hourlyRecords,
+  baselineRecords,
+  today,
+  currentHour,
+  dayType,
+  config,
+) {
+  const roadOrder = {};
+  configuredRoads.forEach(function (road, index) {
+    roadOrder[road] = index;
+  });
+  const latest = {};
+  const todaySeries = {};
+  hourlyRecords.forEach(function (record) {
+    if (
+      record.date !== today ||
+      roadOrder[record.road] === undefined ||
+      !Number.isInteger(Number(record.hour)) ||
+      Number(record.hour) > currentHour ||
+      !Number.isFinite(Number(record.speed)) ||
+      Number(record.speed) <= 0
+    )
+      return;
+    const hour = Number(record.hour);
+    const key = record.road + "|" + record.direction;
+    if (!todaySeries[key]) todaySeries[key] = {};
+    todaySeries[key][hour] = Number(record.speed);
+    if (!latest[key] || hour > latest[key].hour)
+      latest[key] = {
+        road: record.road,
+        direction: record.direction,
+        hour: hour,
+        speed: Number(record.speed),
+      };
+  });
+  const baselines = {};
+  const patterns = {};
+  baselineRecords.forEach(function (record) {
+    if (roadOrder[record.road] === undefined) return;
+    const hour = Number(record.hour);
+    const sampleCount = Number(record.samples) || 0;
+    const baseline = Number(record.median);
+    const key =
+      record.road +
+      "|" +
+      record.direction +
+      "|" +
+      record.dayType +
+      "|" +
+      hour;
+    baselines[key] = {
+      median: baseline,
+      free: Number(record.free) || 0,
+      samples: sampleCount,
+    };
+    const patternKey = record.road + "|" + record.direction + "|" + record.dayType;
+    if (!patterns[patternKey]) patterns[patternKey] = [];
+    if (Number.isFinite(baseline) && baseline > 0)
+      patterns[patternKey].push({
+        hour: hour,
+        speed: baseline,
+        samples: sampleCount,
+      });
+  });
+  const states = Object.keys(latest).map(function (key) {
+    const item = latest[key];
+    const baselineKey =
+      item.road + "|" + item.direction + "|" + dayType + "|" + item.hour;
+    const baseline = baselines[baselineKey] || {
+      median: 0,
+      free: 0,
+      samples: 0,
+    };
+    const analysis = analyzeSpeedValue(
+      item.speed,
+      baseline.median,
+      baseline.samples,
+      item.road,
+      config,
+    );
+    function pattern(type) {
+      const hours = (patterns[item.road + "|" + item.direction + "|" + type] || [])
+        .slice()
+        .sort(function (a, b) {
+          return a.hour - b.hour;
+        });
+      const valid = hours.filter(function (entry) {
+        return entry.samples >= 3;
+      });
+      const slowest = valid.reduce(function (slow, entry) {
+        return !slow || entry.speed < slow.speed ? entry : slow;
+      }, null);
+      return { hours: hours, slowest: slowest };
+    }
+    const chart = [];
+    const series = todaySeries[key] || {};
+    for (let hour = 2; hour <= item.hour; hour++) {
+      const reference =
+        baselines[item.road + "|" + item.direction + "|" + dayType + "|" + hour];
+      chart.push({
+        hour: hour,
+        speed: series[hour] || null,
+        baseline:
+          reference && reference.samples >= 3 ? reference.median : null,
+      });
+    }
+    return {
+      road: item.road,
+      roadLabel: speedRoadDisplayName(item.road),
+      roadOrder: roadOrder[item.road],
+      direction: item.direction,
+      hour: item.hour,
+      hourLabel: speedHourLabel(item.hour),
+      speed: item.speed,
+      baseline: baseline.median || null,
+      sampleCount: baseline.samples,
+      ratio: analysis.ratio,
+      status: analysis.status,
+      judged: analysis.judged,
+      chart: chart,
+      weekdayPattern: pattern("평일"),
+      holidayPattern: pattern("휴일"),
+    };
+  });
+  const rank = { 정체: 0, 서행: 1, 원활: 2, "비교 자료 부족": 3 };
+  states.sort(function (a, b) {
+    return (
+      rank[a.status] - rank[b.status] ||
+      a.roadOrder - b.roadOrder ||
+      String(a.direction).localeCompare(String(b.direction), "ko")
+    );
+  });
+  return states;
+}
+
+function testSpeedAnalysis() {
+  const config = {
+    서행기준비율: "0.85",
+    정체기준비율: "0.70",
+    정체절대속도_시내: "20",
+    정체절대속도_고속: "40",
+  };
+  function baseline(road, direction, dayType, hour, median, samples) {
+    return {
+      road: road,
+      direction: direction,
+      dayType: dayType,
+      hour: hour,
+      median: median,
+      free: median,
+      samples: samples,
+    };
+  }
+  function hourly(road, direction, hour, speed) {
+    return {
+      date: "2026-12-01",
+      road: road,
+      direction: direction || "정방향",
+      hour: hour,
+      speed: speed,
+    };
+  }
+  const tests = [];
+  function add(name, passed, details) {
+    const result = { name: name, passed: !!passed, details: details || "" };
+    tests.push(result);
+    console.log("[testSpeedAnalysis] " + JSON.stringify(result));
+    logRun("test", "testSpeedAnalysis:" + name, result.passed ? 1 : 0, 0,
+      result.details);
+  }
+  add(
+    "평소 40·오늘 38은 원활",
+    analyzeSpeedValue(38, 40, 4, "달구벌대로", config).status === "원활",
+  );
+  add(
+    "평소 40·오늘 32는 서행",
+    analyzeSpeedValue(32, 40, 4, "달구벌대로", config).status === "서행",
+  );
+  add(
+    "평소 40·오늘 24는 정체",
+    analyzeSpeedValue(24, 40, 4, "달구벌대로", config).status === "정체",
+  );
+  add(
+    "시내 18km/h 절대속도 정체",
+    analyzeSpeedValue(18, 22, 4, "달구벌대로", config).status === "정체",
+  );
+  const missing = analyzeSpeedValue(0, 40, 4, "달구벌대로", config);
+  add("속도 0은 결측", missing.status === "결측" && !missing.judged);
+  const recentZeros = buildSpeedRoadStates(
+    ["달구벌대로"],
+    [hourly("달구벌대로", "정방향", 12, 30), hourly("달구벌대로", "정방향", 13, 0), hourly("달구벌대로", "정방향", 14, 0)],
+    [baseline("달구벌대로", "정방향", "평일", 12, 35, 4)],
+    "2026-12-01",
+    16,
+    "평일",
+    config,
+  )[0];
+  add(
+    "최근 결측 뒤 마지막 정상 시각 유지",
+    recentZeros &&
+      recentZeros.hour === 12 &&
+      recentZeros.hourLabel === "12시 집계 기준",
+    recentZeros ? recentZeros.hourLabel : "판정 행 없음",
+  );
+  const fewSamples = analyzeSpeedValue(32, 40, 2, "달구벌대로", config);
+  add(
+    "표본 2개는 비교 자료 부족",
+    fewSamples.status === "비교 자료 부족" && !fewSamples.judged,
+  );
+  const holidayState = buildSpeedRoadStates(
+    ["달구벌대로"],
+    [hourly("달구벌대로", "정방향", 8, 36)],
+    [
+      baseline("달구벌대로", "정방향", "평일", 8, 30, 4),
+      baseline("달구벌대로", "정방향", "휴일", 8, 40, 4),
+    ],
+    "2026-12-01",
+    10,
+    "휴일",
+    config,
+  )[0];
+  add(
+    "공휴일은 휴일 기준선만 사용",
+    holidayState &&
+      holidayState.baseline === 40 &&
+      holidayState.status === "원활",
+  );
+  const healthyRows = buildSpeedRoadStates(
+    ["신천대로", "달구벌대로", "중앙대로"],
+    [
+      hourly("신천대로", "정방향", 8, 45),
+      hourly("달구벌대로", "정방향", 8, 38),
+      hourly("중앙대로", "정방향", 8, 38),
+    ],
+    [
+      baseline("신천대로", "정방향", "평일", 8, 50, 4),
+      baseline("달구벌대로", "정방향", "평일", 8, 40, 4),
+      baseline("중앙대로", "정방향", "평일", 8, 40, 4),
+    ],
+    "2026-12-01",
+    9,
+    "평일",
+    config,
+  );
+  const allHealthyCards = selectMailSpeedRows(
+    { roads: healthyRows },
+    true,
+  );
+  const healthySpeedHtml = buildSpeedMailHtml(
+    { dayType: "평일", roads: healthyRows },
+    "출근",
+    true,
+  );
+  const htmlCardCount = (healthySpeedHtml.match(/<tr style="page-break/g) || [])
+    .length;
+  add(
+    "모든 도로 원활 카드와 출처 링크를 개별 표시",
+    allHealthyCards.length === 3 &&
+      allHealthyCards.every(function (row) {
+        return row.status === "원활";
+      }) &&
+      htmlCardCount === 3 &&
+      healthyRows.every(function (row) {
+        return healthySpeedHtml.indexOf(row.roadLabel) >= 0;
+      }) &&
+      healthySpeedHtml.indexOf("https://car.daegu.go.kr/board/speedStat") >= 0 &&
+      healthySpeedHtml.indexOf("https://car.daegu.go.kr/metro/outbreak") >= 0 &&
+      healthySpeedHtml.indexOf("주요 도로는 평소 수준입니다") < 0,
+    "도로 카드 " + htmlCardCount + "개",
+  );
+  const pastOnly = buildSpeedRoadStates(
+    ["달구벌대로"],
+    [
+      hourly("달구벌대로", "정방향", 12, 35),
+      hourly("달구벌대로", "정방향", 13, 25),
+    ],
+    [
+      baseline("달구벌대로", "정방향", "평일", 12, 36, 4),
+      baseline("달구벌대로", "정방향", "평일", 13, 36, 4),
+    ],
+    "2026-12-01",
+    12,
+    "평일",
+    config,
+  );
+  add(
+    "현재 시각 이후는 판정하지 않음",
+    pastOnly.length === 1 && pastOnly[0].hour === 12,
+  );
+  const passed = tests.filter(function (test) {
+    return test.passed;
+  }).length;
+  const result = { passed: passed, total: tests.length, tests: tests };
+  console.log("[testSpeedAnalysis] 결과 " + JSON.stringify(result));
+  logRun(
+    "test",
+    "testSpeedAnalysis",
+    passed,
+    tests.length,
+    passed + "/" + tests.length,
+  );
+  if (passed !== tests.length)
+    throw new Error("testSpeedAnalysis 실패: " + passed + "/" + tests.length);
+  return result;
+}
+
+function speedHourlySheetRows(rows, date, collectedAt, configuredRoads) {
+  const allowed = {};
+  configuredRoads.forEach(function (road) {
+    allowed[road] = true;
+  });
+  const maxHour =
+    date === fmtDate(nowKst())
+      ? Number(fmtDateTime(nowKst()).substring(11, 13))
+      : 23;
+  const output = [];
+  rows.forEach(function (row) {
+    const road = String(row.ROAD_NM || "").trim();
+    if (
+      String(row.SECTION_NM || "").trim() !== "전 구간" ||
+      !allowed[road] ||
+      !row.DIRE_NM
+    )
+      return;
+    for (let hour = 0; hour <= maxHour; hour++) {
+      const value = Number(row[("0" + hour).slice(-2)]);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      output.push([
+        collectedAt,
+        date,
+        road,
+        String(row.DIRE_NM),
+        hour,
+        value,
+      ]);
+    }
+  });
+  return output;
+}
+
+function mergeSpeedHourlyRows(newRows, replaceDates) {
+  const replace = {};
+  replaceDates.forEach(function (date) {
+    replace[date] = true;
+  });
+  const today = fmtDate(nowKst());
+  const cutoff = speedDateOffset(today, -SPEED_HISTORY_DAYS);
+  const existing = safeSheetRows("speed_hourly", 50000);
+  const merged = {};
+  existing.forEach(function (row) {
+    const date = fmtDate(row[1]);
+    if (
+      !date ||
+      date < cutoff ||
+      date > today ||
+      replace[date]
+    )
+      return;
+    const key = [date, row[2], row[3], Number(row[4])].join("|");
+    merged[key] = row;
+  });
+  newRows.forEach(function (row) {
+    const key = [row[1], row[2], row[3], Number(row[4])].join("|");
+    merged[key] = row;
+  });
+  return Object.keys(merged)
+    .map(function (key) {
+      return merged[key];
+    })
+    .sort(function (a, b) {
+      return (
+        String(a[1]).localeCompare(String(b[1])) ||
+        String(a[2]).localeCompare(String(b[2]), "ko") ||
+        String(a[3]).localeCompare(String(b[3]), "ko") ||
+        Number(a[4]) - Number(b[4])
+      );
+    });
+}
+
+function writeSpeedSheetRows(sheetName, rows) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(sheetName);
+  if (!sheet) throw new Error(sheetName + " 시트가 없습니다.");
+  const headers = HEADERS[sheetName];
+  if (!headers) throw new Error(sheetName + " 헤더 정의가 없습니다.");
+  if (sheet.getLastRow() > 1) {
+    const oldRange = safeRange(
+      sheet,
+      2,
+      1,
+      sheet.getLastRow() - 1,
+      headers.length,
+      "writeSpeedSheetRows:" + sheetName + ":clear",
+    );
+    if (!oldRange) throw new Error(sheetName + " 기존 행 범위를 읽지 못했습니다.");
+    oldRange.clearContent();
+  }
+  if (
+    rows.length &&
+    !writeValuesSafe(sheet, 2, 1, rows, "writeSpeedSheetRows:" + sheetName)
+  )
+    throw new Error(sheetName + " 데이터를 저장하지 못했습니다.");
+}
+
+function buildSpeedBaselineRows(hourlyRows, today, updatedAt) {
+  const cutoff = speedDateOffset(today, -SPEED_HISTORY_DAYS);
+  const groups = {},
+    dayTypes = {};
+  hourlyRows.forEach(function (row) {
+    const date = fmtDate(row[1]);
+    const speed = Number(row[5]);
+    if (
+      !date ||
+      date < cutoff ||
+      date >= today ||
+      !Number.isFinite(speed) ||
+      speed <= 0
+    )
+      return;
+    if (!dayTypes[date]) dayTypes[date] = getSpeedDayType(date);
+    const dayType = dayTypes[date];
+    const hour = Number(row[4]);
+    const key = [row[2], row[3], dayType, hour].join("|");
+    if (!groups[key])
+      groups[key] = {
+        road: String(row[2]),
+        direction: String(row[3]),
+        dayType: dayType,
+        hour: hour,
+        values: [],
+      };
+    groups[key].values.push(speed);
+  });
+  return Object.keys(groups)
+    .map(function (key) {
+      const group = groups[key];
+      return [
+        updatedAt,
+        group.road,
+        group.direction,
+        group.dayType,
+        group.hour,
+        speedMedian(group.values),
+        speedPercentile(group.values, 0.85),
+        group.values.length,
+      ];
+    })
+    .sort(function (a, b) {
+      return (
+        String(a[1]).localeCompare(String(b[1]), "ko") ||
+        String(a[2]).localeCompare(String(b[2]), "ko") ||
+        String(a[3]).localeCompare(String(b[3]), "ko") ||
+        Number(a[4]) - Number(b[4])
+      );
+    });
+}
+
+function parseSpeedSection(section) {
+  const parts = String(section || "")
+    .trim()
+    .split(/\s*[-–—]\s*/);
+  return parts.length === 2 && parts[0] && parts[1]
+    ? { start: parts[0].trim(), end: parts[1].trim() }
+    : null;
+}
+
+function speedRoadSegmentSheetRows(rows, configuredRoads) {
+  const allowed = {};
+  configuredRoads.forEach(function (road) {
+    allowed[road] = true;
+  });
+  const unique = {};
+  rows.forEach(function (row) {
+    const road = String(row.ROAD_NM || "").trim();
+    if (
+      !allowed[road] ||
+      !row.DIRE_NM ||
+      String(row.SECTION_NM || "").trim() === "전 구간"
+    )
+      return;
+    const section = parseSpeedSection(row.SECTION_NM);
+    if (!section) return;
+    const key = [road, row.DIRE_NM, section.start, section.end].join("|");
+    unique[key] = [road, String(row.DIRE_NM), section.start, section.end];
+  });
+  return Object.keys(unique).map(function (key) {
+    return unique[key];
+  });
+}
+
+function inferSpeedDirectionEndpoints(segmentRows, road, direction) {
+  const outgoing = {},
+    incoming = {},
+    nodes = {};
+  segmentRows.forEach(function (row) {
+    if (row[0] !== road || row[1] !== direction || !row[2] || !row[3]) return;
+    const start = String(row[2]).trim(),
+      end = String(row[3]).trim();
+    nodes[start] = true;
+    nodes[end] = true;
+    outgoing[start] = (outgoing[start] || 0) + 1;
+    incoming[end] = (incoming[end] || 0) + 1;
+  });
+  const starts = Object.keys(nodes).filter(function (node) {
+    return (outgoing[node] || 0) > (incoming[node] || 0);
+  });
+  const ends = Object.keys(nodes).filter(function (node) {
+    return (incoming[node] || 0) > (outgoing[node] || 0);
+  });
+  return starts.length === 1 && ends.length === 1
+    ? { start: starts[0], end: ends[0] }
+    : null;
+}
+
+function collectSpeedBaseline() {
+  const started = Date.now();
+  const cfg = getConfig();
+  const enabled = String(cfg["속도분석사용"] || "Y").toUpperCase() === "Y";
+  if (!enabled) return { enabled: false, rows: 0, fetchCalls: 0 };
+  if (isSpeedStoppedToday())
+    return { enabled: true, stopped: true, rows: 0, fetchCalls: 0 };
+  const configuredRoads = getSpeedConfiguredRoads();
+  if (!configuredRoads.length)
+    return { enabled: true, rows: 0, fetchCalls: 0, error: "주요도로가 비어 있습니다." };
+  const today = fmtDate(nowKst());
+  const properties = speedStopProperty();
+  if (properties.getProperty("speedBaselineRunDate") === today)
+    return {
+      enabled: true,
+      skipped: "오늘 기준선 수집은 이미 실행했습니다.",
+      rows: 0,
+      fetchCalls: 0,
+    };
+  properties.setProperty("speedBaselineRunDate", today);
+  const collectedAt = fmtDateTime(nowKst());
+  const dates = [];
+  for (let offset = SPEED_HISTORY_DAYS; offset >= 1; offset--)
+    dates.push(speedDateOffset(today, -offset));
+  const hourlyRows = [];
+  const allowedRoads = {};
+  configuredRoads.forEach(function (road) {
+    allowedRoads[road] = true;
+  });
+  let routeNames = {},
+    segmentRows = [],
+    successfulDates = 0,
+    totalResultRows = 0,
+    zeroCells = 0,
+    positiveCells = 0,
+    expectedCells = 0;
+  dates.forEach(function (date, index) {
+    if (isSpeedStoppedToday())
+      throw new Error("속도 수집 중단 상태가 감지되어 기준선 요청을 멈춥니다.");
+    const response = requestSpeedRows(date, date);
+    totalResultRows += response.rows.length;
+    expectedCells += configuredRoads.length * 2 * 24;
+    if (response.rows.length) {
+      const overallRows = response.rows.filter(function (row) {
+        return String(row.SECTION_NM || "").trim() === "전 구간";
+      });
+      if (!overallRows.length) {
+        stopSpeedForToday("속도 응답에 전 구간 집계행이 없습니다.");
+        throw new Error("속도 응답에 전 구간 집계행이 없습니다.");
+      }
+      successfulDates++;
+      response.rows.forEach(function (row) {
+        if (row.ROAD_NM) routeNames[String(row.ROAD_NM)] = true;
+      });
+      if (!segmentRows.length)
+        segmentRows = speedRoadSegmentSheetRows(response.rows, configuredRoads);
+      overallRows.forEach(function (row) {
+        if (!allowedRoads[String(row.ROAD_NM || "").trim()]) return;
+        for (let hour = 0; hour < 24; hour++) {
+          const rawValue = row[("0" + hour).slice(-2)];
+          if (rawValue === null || rawValue === undefined || rawValue === "")
+            continue;
+          const value = Number(rawValue);
+          if (Number.isFinite(value) && value > 0) positiveCells++;
+          else if (Number.isFinite(value) && value === 0) zeroCells++;
+        }
+      });
+    }
+    hourlyRows.push.apply(
+      hourlyRows,
+      speedHourlySheetRows(response.rows, date, collectedAt, configuredRoads),
+    );
+    if ((index + 1) % 7 === 0)
+      console.log("[speedBaseline] 날짜 처리 " + (index + 1) + "/" + dates.length);
+  });
+  if (!successfulDates || !totalResultRows)
+    throw new Error("최근 28일 속도 데이터가 없어 기준선을 갱신하지 않았습니다.");
+  const missingCells = Math.max(
+    0,
+    expectedCells - positiveCells - zeroCells,
+  );
+  const storedHourlyRows = mergeSpeedHourlyRows(hourlyRows, dates);
+  writeSpeedSheetRows("speed_hourly", storedHourlyRows);
+  const baselineRows = buildSpeedBaselineRows(
+    storedHourlyRows,
+    today,
+    collectedAt,
+  );
+  writeSpeedSheetRows("speed_baseline", baselineRows);
+  if (segmentRows.length) writeSpeedSheetRows("speed_roads", segmentRows);
+  const result = {
+    enabled: true,
+    datesRequested: dates.length,
+    datesWithRows: successfulDates,
+    roadCount: Object.keys(routeNames).length,
+    hourlyRows: hourlyRows.length,
+    baselineRows: baselineRows.length,
+    segmentRows: segmentRows.length,
+    zeroCells: zeroCells,
+    missingCells: missingCells,
+    missingOrZeroCells: zeroCells + missingCells,
+    positiveCells: positiveCells,
+    zeroRatio:
+      expectedCells
+        ? (zeroCells + missingCells) / expectedCells
+        : null,
+    fetchCalls: SPEED_FETCH_CALLS,
+    totalFetchCalls: FETCH_CALLS,
+    durationSec: Math.round((Date.now() - started) / 1000),
+  };
+  logRun(
+    "speed_daily",
+    "기준선",
+    hourlyRows.length,
+    SPEED_FETCH_CALLS,
+    JSON.stringify(result),
+  );
+  return result;
+}
+
+function collectSpeedToday() {
+  const started = Date.now();
+  const cfg = getConfig();
+  if (String(cfg["속도분석사용"] || "Y").toUpperCase() !== "Y")
+    return { enabled: false, rows: 0, fetchCalls: 0 };
+  if (isSpeedStoppedToday())
+    return { enabled: true, stopped: true, rows: 0, fetchCalls: 0 };
+  const configuredRoads = getSpeedConfiguredRoads();
+  if (!configuredRoads.length)
+    return { enabled: true, rows: 0, fetchCalls: 0, error: "주요도로가 비어 있습니다." };
+  const properties = speedStopProperty();
+  const nowMs = Date.now();
+  const lastFetchMs = Number(properties.getProperty("speedLastCollectAt") || 0);
+  if (lastFetchMs && nowMs - lastFetchMs < 30 * 60 * 1000)
+    return {
+      enabled: true,
+      skipped: "속도 조회는 30분 간격으로 제한됩니다.",
+      rows: 0,
+      fetchCalls: 0,
+    };
+  properties.setProperty("speedLastCollectAt", String(nowMs));
+  const today = fmtDate(nowKst());
+  const response = requestSpeedRows(today, today);
+  const overallRows = response.rows.filter(function (row) {
+    return String(row.SECTION_NM || "").trim() === "전 구간";
+  });
+  if (response.rows.length && !overallRows.length) {
+    stopSpeedForToday("속도 응답에 전 구간 집계행이 없습니다.");
+    throw new Error("속도 응답에 전 구간 집계행이 없습니다.");
+  }
+  const collectedAt = fmtDateTime(nowKst());
+  const rows = speedHourlySheetRows(
+    response.rows,
+    today,
+    collectedAt,
+    configuredRoads,
+  );
+  const storedHourlyRows = mergeSpeedHourlyRows(rows, [today]);
+  writeSpeedSheetRows("speed_hourly", storedHourlyRows);
+  const selectedOverallRows = overallRows.filter(function (row) {
+    return configuredRoads.indexOf(String(row.ROAD_NM || "").trim()) >= 0;
+  });
+  let zeroCells = 0,
+    positiveCells = 0;
+  selectedOverallRows.forEach(function (row) {
+    for (let hour = 0; hour < 24; hour++) {
+      const rawValue = row[("0" + hour).slice(-2)];
+      if (rawValue === null || rawValue === undefined || rawValue === "")
+        continue;
+      const value = Number(rawValue);
+      if (Number.isFinite(value) && value > 0) positiveCells++;
+      else if (Number.isFinite(value) && value === 0) zeroCells++;
+    }
+  });
+  const expectedCells = configuredRoads.length * 2 * 24;
+  const missingCells = Math.max(
+    0,
+    expectedCells - zeroCells - positiveCells,
+  );
+  const result = {
+    enabled: true,
+    date: today,
+    roadCount: Object.keys(
+      response.rows.reduce(function (names, row) {
+        if (row.ROAD_NM) names[String(row.ROAD_NM)] = true;
+        return names;
+      }, {}),
+    ).length,
+    rows: rows.length,
+    zeroCells: zeroCells,
+    missingCells: missingCells,
+    missingOrZeroCells: zeroCells + missingCells,
+    positiveCells: positiveCells,
+    zeroRatio:
+      expectedCells
+        ? (zeroCells + missingCells) / expectedCells
+        : null,
+    responseBytes: response.bytes,
+    responseSec: response.seconds,
+    fetchCalls: SPEED_FETCH_CALLS,
+    totalFetchCalls: FETCH_CALLS,
+    durationSec: Math.round((Date.now() - started) / 1000),
+  };
+  logRun(
+    "speed_collect",
+    "오늘",
+    rows.length,
+    SPEED_FETCH_CALLS,
+    JSON.stringify(result),
+  );
+  return result;
+}
+
+function readSpeedViewData(traffic, news) {
+  const cfg = getConfig();
+  if (String(cfg["속도분석사용"] || "Y").toUpperCase() !== "Y") return null;
+  const configuredRoads = getSpeedConfiguredRoads();
+  if (!configuredRoads.length) return null;
+  const today = fmtDate(nowKst());
+  const hourlyRows = safeSheetRows("speed_hourly", 50000).map(function (row) {
+    return {
+      collectedAt: fmtDateTime(row[0]),
+      date: fmtDate(row[1]),
+      road: String(row[2] || ""),
+      direction: String(row[3] || ""),
+      hour: Number(row[4]),
+      speed: Number(row[5]),
+    };
+  });
+  const baselineRows = safeSheetRows("speed_baseline", 50000).map(function (row) {
+    return {
+      road: String(row[1] || ""),
+      direction: String(row[2] || ""),
+      dayType: String(row[3] || ""),
+      hour: Number(row[4]),
+      median: Number(row[5]),
+      free: Number(row[6]),
+      samples: Number(row[7]) || 0,
+    };
+  });
+  const currentHour = Number(fmtDateTime(nowKst()).substring(11, 13));
+  const dayType = getSpeedDayType(today);
+  const states = buildSpeedRoadStates(
+    configuredRoads,
+    hourlyRows,
+    baselineRows,
+    today,
+    currentHour,
+    dayType,
+    cfg,
+  );
+  if (!states.length) return null;
+  const roadRows = safeSheetRows("speed_roads", 50000);
+  states.forEach(function (state) {
+    const endpoints = inferSpeedDirectionEndpoints(
+      roadRows,
+      state.road,
+      state.direction,
+    );
+    if (endpoints) state.route = endpoints;
+    const aliases = [state.road];
+    Object.keys(SPEED_ROAD_ALIASES).forEach(function (name) {
+      if (SPEED_ROAD_ALIASES[name] === state.road) aliases.push(name);
+    });
+    state.related = (traffic || [])
+      .concat(news || [])
+      .filter(function (record) {
+        const road = String(record.road || "").trim();
+        return road && aliases.some(function (alias) {
+          return road === alias || road.indexOf(alias) >= 0 || alias.indexOf(road) >= 0;
+        });
+      })
+      .slice(0, 2)
+      .map(function (record) {
+        return {
+          summary: String(record.summary || record.text || record.title || ""),
+          link: String(record.link || ""),
+          type: String(record.type || "사고"),
+        };
+      });
+  });
+  const newest = hourlyRows
+    .filter(function (row) {
+      return row.date === today && row.road && row.speed > 0;
+    })
+    .reduce(function (latest, row) {
+      return Math.max(latest, row.hour);
+    }, -1);
+  return {
+    asOfHour: newest,
+    dayType: dayType,
+    updatedAt: states.reduce(function (latest, state) {
+      const record = hourlyRows.find(function (row) {
+        return (
+          row.date === today &&
+          row.road === state.road &&
+          row.direction === state.direction &&
+          row.hour === state.hour
+        );
+      });
+      return record && record.collectedAt > latest ? record.collectedAt : latest;
+    }, ""),
+    roads: states,
+    roadOrder: configuredRoads,
+    sourceUrl: SPEED_PAGE_URL,
+  };
+}
+
 function splitDays(s) {
   return String(s || "")
     .split(",")
@@ -5515,7 +8160,7 @@ function getMainData() {
     const raw = CacheService.getScriptCache().get(cacheKey);
     if (raw) {
       const cached = JSON.parse(raw);
-      if (cached && cached.version === 3) {
+      if (cached && cached.version === 4) {
         const horizon = Math.max(1, Number(getConfig()["주의사항일수"] || 21));
         return filterCachedSchedules(cached, now, horizon);
       }
@@ -5542,6 +8187,28 @@ function refreshMainDataCache() {
 
 function mainDataCacheKey(now) {
   return MAIN_DATA_CACHE_KEY + ":" + fmtDate(now || nowKst());
+}
+
+function formatCardWhen(startDate, startTime, endDate, endTime) {
+  const start = asKstDate(startDate);
+  const end = asKstDate(endDate || startDate);
+  if (!start)
+    return [
+      formatSheetDateTime(startDate),
+      formatSheetTime(startTime) || normalizeIncidentText(startTime),
+    ]
+      .filter(Boolean)
+      .join(" ");
+  let date = formatCautionDate(start);
+  if (end && fmtDate(end) !== fmtDate(start))
+    date += "~" + formatCautionDate(end);
+  const time = [startTime, endTime]
+    .map(function (value) {
+      return formatSheetTime(value) || normalizeIncidentText(value);
+    })
+    .filter(Boolean)
+    .join("~");
+  return [date, time].filter(Boolean).join(" ");
 }
 
 function buildMainDataFromSheets() {
@@ -5584,15 +8251,28 @@ function buildMainDataFromSheets() {
             )
           )
             return;
+          const accidentLocation = extractVerifiedIncidentLocation(
+            record.title,
+          );
+          const accidentSummary = buildAccidentArticleSummary(
+            record.title,
+            accidentLocation,
+          );
           const newsItem = {
             source: record.source,
             title: record.title || record.summary,
             date: record.publishedAt,
+            when: formatCardWhen(
+              record.publishedAt,
+              record.dailyStart,
+              record.publishedAt,
+              record.dailyEnd,
+            ),
             region: record.road,
             warning: record.impact,
-            message: record.summary,
-            summary: record.summary,
-            road: record.road,
+            message: accidentSummary,
+            summary: accidentSummary,
+            road: accidentLocation.road,
             time: record.dailyStart || "",
             confidence: record.confidence,
             evidence: record.evidence,
@@ -5645,6 +8325,12 @@ function buildMainDataFromSheets() {
           summary: record.summary,
           date: startDate,
           endDate: end ? fmtDate(end) : startDate,
+          when: formatCardWhen(
+            startDate,
+            record.dailyStart,
+            end ? fmtDate(end) : startDate,
+            record.dailyEnd,
+          ),
           time: record.timeLabel || "",
           dailyStart: record.dailyStart,
           dailyEnd: record.dailyEnd,
@@ -5665,7 +8351,11 @@ function buildMainDataFromSheets() {
             ["행사", "집회", "공사", "통제"].indexOf(record.type) >= 0 &&
             keywordMatch(record.evidence, "유형_통제").length > 0,
         };
-        if (isScheduleInWindow(record, now, horizon)) events.push(common);
+        const largeEventOnly =
+          record.type === "행사" && !common.controlEvent;
+        if (largeEventOnly && isScheduleInWindow(record, now, horizon))
+          upcoming.push(common);
+        else if (isScheduleInWindow(record, now, horizon)) events.push(common);
         else if (
           dateDiff > horizon &&
           record.type === "행사" &&
@@ -5727,10 +8417,11 @@ function buildMainDataFromSheets() {
         });
       });
     const result = {
-      version: 3,
+      version: 4,
       traffic: traffic,
       trafficMessages: traffic,
       news: news,
+      speed: readSpeedViewData(traffic, news),
       events: events,
       upcoming: upcoming.slice(0, 3),
       needsConfirmation: needsConfirmation,
@@ -5759,10 +8450,11 @@ function buildMainDataFromSheets() {
     console.error("[getMainData] 실패: " + e.stack);
     logUiStep("예외", e.message);
     return {
-      version: 3,
+      version: 4,
       traffic: [],
       trafficMessages: [],
       news: [],
+      speed: null,
       events: [],
       laws: [],
       upcoming: [],
@@ -6037,6 +8729,37 @@ function getPersonalizedEvents(events, workDays, config, inHour, outHour) {
     });
 }
 
+function testFmtDate() {
+  const currentDate = new Date();
+  const cases = [
+    ["문자열 날짜 기본 형식", "2026-12-01", "yyyy.MM.dd", "2026.12.01"],
+    ["점 구분 날짜", "2026.11.27", "MM/dd", "11/27"],
+    ["한국어 날짜", "2026년 11월 26일", "yyyy-MM-dd", "2026-11-26"],
+    ["현재 시각 Date", currentDate, "HH:mm", fmtDate(currentDate, "HH:mm")],
+    ["잘못된 문자열", "abc", "yyyy-MM-dd", ""],
+  ];
+  const results = cases.map(function (item) {
+    const actual = fmtDate(item[1], item[2]);
+    const result = {
+      name: item[0],
+      input: item[1] instanceof Date ? "Date" : item[1],
+      format: item[2],
+      actual: actual,
+      expected: item[3],
+      passed: actual === item[3],
+    };
+    console.log("[testFmtDate] " + JSON.stringify(result));
+    logRun("test", "testFmtDate", 1, result.passed ? 1 : 0,
+      JSON.stringify(result));
+    return result;
+  });
+  return {
+    passed: results.filter(function (result) { return result.passed; }).length,
+    total: results.length,
+    results: results,
+  };
+}
+
 function testAnalysis() {
   const reference = asKstDate("2026-11-26 12:00");
   const results = [];
@@ -6045,6 +8768,154 @@ function testAnalysis() {
     results.push(result);
     console.log("[testAnalysis] " + JSON.stringify(result));
   }
+  record(
+    "날짜 문자열 입력",
+    fmtDate("2026-12-01") === "2026-12-01",
+    fmtDate("2026-12-01"),
+  );
+  record(
+    "Date 객체 입력",
+    fmtDate(asKstDate("2026-12-01 09:30"), "yyyy-MM-dd HH:mm") ===
+      "2026-12-01 09:30",
+    fmtDate(asKstDate("2026-12-01 09:30"), "yyyy-MM-dd HH:mm"),
+  );
+  const invalidDateResult = fmtDate("abc");
+  record("잘못된 날짜 입력은 예외 없이 빈 값", invalidDateResult === "",
+    invalidDateResult);
+  const emptyDateResult = fmtDate("");
+  record("빈 날짜 입력은 예외 없이 빈 값", emptyDateResult === "",
+    emptyDateResult);
+  const timeMap = {};
+  const timeRow = new Array(HEADERS.analysis.length).fill("");
+  const timeDisplayRow = new Array(HEADERS.analysis.length).fill("");
+  HEADERS.analysis.forEach(function (header, index) {
+    timeMap[header] = index;
+  });
+  timeRow[timeMap["시작일시"]] = new Date(1899, 11, 30, 14, 29);
+  timeRow[timeMap["일일시작"]] = new Date(1899, 11, 30, 14, 29);
+  timeDisplayRow[timeMap["시작일시"]] = "14:29";
+  timeDisplayRow[timeMap["일일시작"]] = "14:29";
+  const timeRecord = analysisRowToRecord(timeRow, timeMap, timeDisplayRow);
+  record(
+    "시트 시간 전용 Date는 표시값으로 정규화",
+    timeRecord.startDateTime === "14:29" && timeRecord.dailyStart === "14:29",
+    JSON.stringify({
+      startDateTime: timeRecord.startDateTime,
+      dailyStart: timeRecord.dailyStart,
+    }),
+  );
+  const accidentTitleCases = [
+    {
+      name: "수상·발명 기사 제목 제외",
+      title: "대구소방 김선영 소방교, 국민안전 발명챌린지 은상 수상",
+      opening: "화재 사고 예방을 위한 아이디어를 소개했다.",
+      expected: ["수상/발명 기사", "사람 소개형 제목"],
+    },
+    {
+      name: "화재 예방 캠페인 제목 제외",
+      title: "대구소방, 겨울철 화재 예방 캠페인 열려",
+      opening: "화재 사고 예방을 위한 안전 수칙을 안내한다.",
+      expected: ["캠페인", "예방"],
+    },
+    {
+      name: "교통사고 예방 캠페인 제목 제외",
+      title: "교통사고 예방 위해 대구시 교통안전 캠페인",
+      opening: "사고를 줄이기 위한 캠페인을 진행한다.",
+      expected: ["캠페인", "예방"],
+    },
+    {
+      name: "소방관 표창·인물 소개 제목 제외",
+      title: "대구 ○○소방서 ○○○ 소방장, 인명구조 유공 표창",
+      opening: "사고 예방 활동에 기여한 공로를 인정받았다.",
+      expected: ["수상/발명 기사", "사람 소개형 제목"],
+    },
+  ];
+  accidentTitleCases.forEach(function (testCase) {
+    const reason = articleRejectionReason(
+      {
+        title: testCase.title,
+        description: testCase.opening,
+        date: reference,
+      },
+      "사고",
+      reference,
+      24,
+      21,
+    );
+    record(
+      testCase.name,
+      testCase.expected.every(function (part) {
+        return reason.indexOf(part) >= 0;
+      }),
+      reason,
+    );
+  });
+  const highwayTitle = "경부고속도로 금호JC 부근 추돌사고로 2명 부상";
+  const highwayItem = {
+    title: highwayTitle,
+    description: "오늘 오전 8시 추돌 사고로 2명이 다쳤다.",
+    date: reference,
+  };
+  const highwayReason = articleRejectionReason(
+    highwayItem,
+    "사고",
+    reference,
+    24,
+    21,
+  );
+  const highwayLocation = extractVerifiedIncidentLocation(highwayTitle);
+  const highwaySummary = buildAccidentArticleSummary(
+    highwayTitle,
+    highwayLocation,
+  );
+  record(
+    "검증된 경부고속도로 추돌 제목은 사고 카드",
+    !highwayReason &&
+      highwayLocation.road === "경부고속도로" &&
+      highwaySummary.indexOf("경부고속도로 금호JC 부근 추돌") === 0,
+    JSON.stringify({
+      rejection: highwayReason,
+      road: highwayLocation.road,
+      summary: highwaySummary,
+    }),
+  );
+  const rolloverTitle = "신천대로 ○○교 부근서 승용차 전복";
+  const rolloverItem = {
+    title: rolloverTitle,
+    description: "오늘 오전 9시 승용차 전복 사고로 통제가 이어졌다.",
+    date: reference,
+  };
+  const rolloverReason = articleRejectionReason(
+    rolloverItem,
+    "사고",
+    reference,
+    24,
+    21,
+  );
+  const rolloverLocation = extractVerifiedIncidentLocation(rolloverTitle);
+  const rolloverSummary = buildAccidentArticleSummary(
+    rolloverTitle,
+    rolloverLocation,
+  );
+  record(
+    "검증된 신천대로 전복 제목은 사고 카드",
+    !rolloverReason &&
+      rolloverLocation.road === "신천대로" &&
+      rolloverSummary.indexOf("신천대로 ○○교 부근 전복") === 0,
+    JSON.stringify({
+      rejection: rolloverReason,
+      road: rolloverLocation.road,
+      summary: rolloverSummary,
+    }),
+  );
+  const unverifiedLocation = extractVerifiedIncidentLocation(
+    "대구 무명대로 ○○교 부근 추돌사고",
+  );
+  record(
+    "검증되지 않은 후보 도로명은 통과하지 않음",
+    !isVerifiedSpecificIncidentRoad(unverifiedLocation),
+    unverifiedLocation.road || "검증 도로 없음",
+  );
   const first = parseIncidentFacts(
     "11일부터 13일까지 ○○로 포장공사로 차로 통제",
     "2026-11-10 09:00",
@@ -6373,14 +9244,14 @@ function testAnalysis() {
     }),
   );
   record(
-    "장소 없는 사고는 도로 불명으로 제외",
+    "검증 도로 없는 사고는 제외",
     rejectionFor(
-      "대구시 사고 차량 2대 파손",
+      "대구시 승용차 전복",
       "오늘 오전 차량 2대가 파손됐다",
       currentNow,
-    ) === "도로 불명",
+    ) === "제목에 검증된 도로명 없음",
     rejectionFor(
-      "대구시 사고 차량 2대 파손",
+      "대구시 승용차 전복",
       "오늘 오전 차량 2대가 파손됐다",
       currentNow,
     ),
@@ -6471,6 +9342,125 @@ function testAnalysis() {
     sundayPreview.length === 1,
     JSON.stringify({ count: sundayPreview.length }),
   );
+  const recallNow = asKstDate("2026-12-01 12:00");
+  const syntheticCases = [
+    {
+      name: "합성1 마라톤 통제 카드",
+      title: "○○마라톤 대회 교통 통제",
+      description:
+        "6일 오전 8시 달서구 월배로 일원에서 ○○마라톤 대회가 열려 오전 7시부터 낮 12시까지 교통이 통제된다.",
+      publishedAt: "2026-11-28 09:00",
+      verdict: "카드",
+      type: "행사",
+      expectedDate: "2026-12-06",
+      expectedLocation: "월배로",
+    },
+    {
+      name: "합성2 수성못 축제 통제 카드",
+      title: "○○축제 교통 통제 안내",
+      description:
+        "○○축제가 12월 12~14일 수성못 일원에서 열린다. 수성못 주변 도로는 행사 기간 차량 진입이 제한된다.",
+      publishedAt: "2026-11-30 09:00",
+      verdict: "카드",
+      type: "행사",
+      expectedDate: "2026-12-12",
+      expectedLocation: "수성못",
+    },
+    {
+      name: "합성3 집회 통제 카드",
+      title: "동성로 집회·행진 교통 통제",
+      description:
+        "5일 오후 2시 동성로에서 ○○ 집회·행진이 열려 국채보상로 일부 구간이 통제된다.",
+      publishedAt: "2026-11-29 09:00",
+      verdict: "카드",
+      type: "집회",
+      expectedDate: "2026-12-05",
+      expectedLocation: "국채보상로",
+    },
+    {
+      name: "합성4 도로 포장공사 통제 카드",
+      title: "신천대로 야간 포장공사",
+      description:
+        "○○ 도로 포장공사로 12월 3일부터 5일까지 야간(오후 10시~오전 5시) 신천대로 ○○~○○ 구간 1개 차로를 통제한다.",
+      publishedAt: "2026-11-25 09:00",
+      verdict: "카드",
+      type: "공사",
+      expectedDate: "2026-12-03",
+      expectedLocation: "신천대로",
+    },
+    {
+      name: "합성5 공단 계약 기사는 교통 무관",
+      title: "달성군시설관리공단 수의계약 서류 간소화",
+      description:
+        "달성군시설관리공단이 수의계약 서류 9종을 통합하는 서식을 12월 1일부터 시행한다.",
+      publishedAt: "2026-11-30 09:00",
+      verdict: "제외",
+      reasonContains: "교통 무관",
+    },
+    {
+      name: "합성6 종료된 카퍼레이드 제외",
+      title: "삼성 라이온즈 우승 카퍼레이드 교통통제",
+      description:
+        "삼성 라이온즈 우승 카퍼레이드가 29일 오후 2시 반월당~중앙네거리에서 열려 전면 통제된다.",
+      publishedAt: "2026-11-26 09:00",
+      verdict: "제외",
+      reasonContains: "지난 일정",
+    },
+    {
+      name: "합성7 박람회는 대형 행사 한 줄",
+      title: "○○박람회 대구 엑스코 개최",
+      description: "엑스코에서 ○○박람회가 12월 10~12일 열린다.",
+      publishedAt: "2026-11-30 09:00",
+      verdict: "대형 행사 한 줄",
+      type: "행사",
+      expectedDate: "2026-12-10",
+      expectedLocation: "엑스코",
+    },
+  ];
+  syntheticCases.forEach(function (testCase) {
+    const item = {
+      title: testCase.title,
+      description: testCase.description,
+      date: asKstDate(testCase.publishedAt),
+    };
+    const type = candidateArticleType(item.title + " " + item.description) || "기타";
+    const reason = articleRejectionReason(item, type, recallNow, 24, 21);
+    const verdict = reason === "대형 행사 한 줄"
+      ? "대형 행사 한 줄"
+      : reason
+        ? "제외"
+        : "카드";
+    const facts = parseIncidentFacts(
+      item.title + " " + item.description,
+      item.date,
+      recallNow,
+      type,
+      false,
+    );
+    const location = extractCautionLocation(
+      item.title + " " + item.description,
+    );
+    const passed =
+      verdict === testCase.verdict &&
+      (!testCase.type || type === testCase.type) &&
+      (!testCase.reasonContains || reason.indexOf(testCase.reasonContains) >= 0) &&
+      (!testCase.expectedDate || facts.startDate === testCase.expectedDate) &&
+      (!testCase.expectedLocation ||
+        location.road.indexOf(testCase.expectedLocation) >= 0);
+    record(
+      testCase.name,
+      passed,
+      JSON.stringify({
+        type: type,
+        verdict: verdict,
+        reason: reason,
+        date: facts.startDate,
+        endDate: facts.endDate,
+        time: facts.dailyStart + (facts.dailyEnd ? "~" + facts.dailyEnd : ""),
+        location: location.road,
+      }),
+    );
+  });
   const outbreakFixture =
     '<form action="/metro/outbreak" method="get"><select name="incidentcode" title="구분 선택"><option value="">전체</option><option value="1">사고</option></select><input name="searchFromDate" title="검색시작일자"><input name="searchToDate" title="검색종료일자"><input id="pageIndex" name="pageIndex" type="hidden"></form><table class="brdList"><thead><tr><th>구분</th><th>시작</th><th>종료</th><th>내용</th><th>종료</th></tr></thead><tbody><tr><td>공사</td><td>2026-11-27 15:48:00</td><td>2026-11-27 16:18:00</td><td>북비산로 서대구IC 교차로 1차로 도로공사</td><td>진행중</td></tr></tbody></table>';
   const parsedOutbreakForm = parseOutbreakForm(outbreakFixture);
@@ -6526,6 +9516,7 @@ function mailLinkList(links) {
 function mailBadge(type) {
   const colors = {
     사고: ["#fee2e2", "#991b1b"],
+    "차량 고장": ["#ffedd5", "#9a3412"],
     통제: ["#ffedd5", "#9a3412"],
     공사: ["#fef3c7", "#92400e"],
     행사: ["#dbeafe", "#1e40af"],
@@ -6558,7 +9549,18 @@ function mailRecordCard(record, type) {
         : [],
   );
   const certainty = record.confidence === "하" ? " · 예상" : "";
-  const when = record.date || record.publishedAt || "기간 확인 필요";
+  const when =
+    record.when ||
+    (record.date
+      ? formatCardWhen(
+          record.date,
+          record.dailyStart,
+          record.endDate || record.date,
+          record.dailyEnd,
+        )
+      : record.publishedAt
+        ? formatCardWhen(record.publishedAt, record.time, "", "")
+        : "");
   const scheduleState =
     record.status === "진행중"
       ? ["진행중", record.periodLabel].filter(Boolean).join(" · ")
@@ -6594,7 +9596,331 @@ function mailRecordCard(record, type) {
   );
 }
 
-function buildMailText(kind, data, unsub) {
+function renderCardSampleHtml(item) {
+  const type = normalizeIncidentText(item.type) || "정보";
+  const summary = normalizeIncidentText(item.summary);
+  const when =
+    item.when ||
+    formatCardWhen(item.date, item.dailyStart, item.endDate, item.dailyEnd);
+  const where = [item.road, item.section].filter(Boolean).join(" ");
+  const impact = normalizeIncidentText(item.impact);
+  const evidence = normalizeIncidentText(item.evidence);
+  return (
+    '<article class="analysis-card"><span class="badge">' +
+    esc(type) +
+    "</span><h3>" +
+    esc(summary) +
+    "</h3>" +
+    (when ? "<p>언제 " + esc(when) + "</p>" : "") +
+    (where ? "<p>어디 " + esc(where) + "</p>" : "") +
+    (impact ? "<p>영향 " + esc(impact) + "</p>" : "") +
+    (evidence ? "<p>근거 " + esc(evidence) + "</p>" : "") +
+    "</article>"
+  );
+}
+
+function testRenderCards() {
+  const start = asKstDate("2026-12-01 14:29");
+  const end = asKstDate("2026-12-01 14:59");
+  const timeOnlyStart = new Date(1899, 11, 30, 14, 29);
+  const timeOnlyEnd = new Date(1899, 11, 30, 14, 59);
+  const faultText =
+    "2026년 12월 1일 경부고속도로 금호1교 서측에서 차량 고장으로 서행 중.";
+  const samples = [
+    {
+      type: "차량 고장",
+      summary: buildAnalysisSummary(
+        "차량 고장",
+        { road: "경부고속도로", section: "금호1교 서측 ~ 북대구IC 종점방향" },
+        { startDate: start, endDate: end },
+        { start: "14:29", end: "14:59" },
+        "서행 예상",
+      ),
+      date: start,
+      endDate: end,
+      dailyStart: timeOnlyStart,
+      dailyEnd: timeOnlyEnd,
+      road: "경부고속도로",
+      section: "금호1교 서측 ~ 북대구IC 종점방향",
+      impact: "서행 예상",
+      evidence: extractEvidence(faultText, "차량 고장"),
+    },
+    {
+      type: "사고",
+      summary: "신천대로 추돌 사고 — 해당 구간 주의",
+      date: start,
+      dailyStart: "07:10",
+      road: "신천대로",
+      impact: "사고 보도 · 주의",
+      evidence: "12월 1일 신천대로에서 추돌 사고가 발생했다.",
+    },
+    {
+      type: "공사",
+      summary: "신천대로 포장공사 — 12/03~12/05 야간 차로 통제",
+      date: "2026-12-03",
+      endDate: "2026-12-05",
+      road: "신천대로",
+      impact: "차로 축소",
+      evidence: "12월 3일부터 신천대로 구간을 야간 통제한다.",
+    },
+    {
+      type: "행사",
+      summary: "달서 마라톤 — 월배로 12/06(일) 07:00~12:00 통제",
+      date: "2026-12-06",
+      dailyStart: "07:00",
+      dailyEnd: "12:00",
+      road: "월배로",
+      section: "일원",
+      impact: "교통 통제",
+      evidence: "12월 6일 월배로 일원에서 마라톤 교통을 통제한다.",
+    },
+    {
+      type: "집회",
+      summary: "동성로 집회 — 국채보상로 일부 구간 통제",
+      date: "2026-12-05",
+      road: "국채보상로",
+      impact: "부분 통제",
+      evidence: "12월 5일 국채보상로 일부 구간이 통제된다.",
+    },
+  ];
+  const forbidden = /GMT|&lt;|1899|undefined|null|NaN/;
+  const results = samples.map(function (sample, index) {
+    const html = renderCardSampleHtml(sample);
+    const result = {
+      sample: index + 1,
+      type: sample.type,
+      passed: !forbidden.test(html),
+      html: html,
+    };
+    console.log("[testRenderCards] " + JSON.stringify(result));
+    logRun("test", "testRenderCards:" + (index + 1), result.passed ? 1 : 0,
+      0, html);
+    return result;
+  });
+  return {
+    passed: results.filter(function (result) { return result.passed; }).length,
+    total: results.length,
+    results: results,
+  };
+}
+
+function selectMailSpeedRows(speed, isOwner) {
+  const rows = speed && Array.isArray(speed.roads) ? speed.roads : [];
+  if (isOwner) return rows;
+  const slow = rows.filter(function (row) {
+    return row.status === "정체" || row.status === "서행";
+  });
+  const candidates = slow.length
+    ? slow
+    : rows.filter(function (row) {
+    return row.status === "원활";
+  });
+  const available = candidates.length ? candidates : rows;
+  const selectedRoads = [];
+  available.forEach(function (row) {
+    if (selectedRoads.indexOf(row.road) < 0 && selectedRoads.length < 5)
+      selectedRoads.push(row.road);
+  });
+  return rows.filter(function (row) {
+    return selectedRoads.indexOf(row.road) >= 0;
+  });
+}
+
+function getSpeedCommuteHours(kind, config) {
+  const setting =
+    kind === "출근" ? config["출근시간대"] || "07~09" : config["퇴근시간대"] || "17~19";
+  const match = String(setting).match(/(\d{1,2})\s*(?:~|-|–|－)\s*(\d{1,2})/);
+  if (!match) return kind === "출근" ? [7, 8, 9] : [17, 18, 19];
+  const start = Math.max(0, Math.min(23, Number(match[1])));
+  const end = Math.max(start, Math.min(23, Number(match[2])));
+  const hours = [];
+  for (let hour = start; hour <= end; hour++) hours.push(hour);
+  return hours;
+}
+
+function getSpeedCommutePattern(state, kind, speed, config) {
+  const pattern =
+    speed.dayType === "휴일" ? state.holidayPattern : state.weekdayPattern;
+  const window = getSpeedCommuteHours(kind, config);
+  const candidates = (pattern && pattern.hours ? pattern.hours : []).filter(
+    function (item) {
+      return item.samples >= 3 && window.indexOf(Number(item.hour)) >= 0;
+    },
+  );
+  return candidates.reduce(function (slowest, item) {
+    return !slowest || item.speed < slowest.speed ? item : slowest;
+  }, null);
+}
+
+function buildSpeedMailText(kind, speed, isOwner) {
+  const rows = selectMailSpeedRows(speed, isOwner);
+  if (!rows.length) return [];
+  const config = getConfig();
+  const lines = [
+    "",
+    "실시간 주요 교통상황 (시간대별 집계 기준, 최대 1시간 지연 가능)",
+  ];
+  rows.forEach(function (item) {
+    const ratio =
+      item.ratio === null ? "비교 자료 부족" : "평소의 " + Math.round(item.ratio * 100) + "%";
+    lines.push(
+      item.roadLabel +
+        " (" +
+        item.direction +
+        "): " +
+        item.hour +
+        "시 " +
+        Math.round(item.speed) +
+        "km/h · " +
+        ratio +
+        " · " +
+        item.status,
+    );
+    const pattern = getSpeedCommutePattern(item, kind, speed, config);
+    if (pattern)
+      lines.push(
+        "  " +
+          speed.dayType +
+          " " +
+          pattern.hour +
+          "시는 " +
+          (kind === "출근" ? "출근" : "퇴근") +
+          " 시간대에 평소 가장 느립니다 (" +
+          Math.round(pattern.speed) +
+          "km/h).",
+      );
+  });
+  return lines;
+}
+
+function mailSpeedStatusBadge(status) {
+  const styles = {
+    원활: "background:#dcfce7;color:#166534",
+    서행: "background:#ffedd5;color:#9a3412",
+    정체: "background:#fee2e2;color:#991b1b",
+    "비교 자료 부족": "background:#e2e8f0;color:#475569",
+  };
+  return (
+    '<span style="display:inline-block;padding:3px 8px;border-radius:12px;font-size:12px;font-weight:bold;' +
+    (styles[status] || styles["비교 자료 부족"]) +
+    '">' +
+    esc(status) +
+    "</span>"
+  );
+}
+
+function mailSpeedBarRow(label, speed, color, maxSpeed) {
+  const value = Number(speed);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const width = Math.max(1, Math.min(100, Math.round((value / maxSpeed) * 100)));
+  return (
+    '<tr><td colspan="3" style="padding:5px 0 2px;font-size:12px;color:#475569">' +
+    esc(label) +
+    ": " +
+    Math.round(value) +
+    'km/h</td></tr><tr><td width="' +
+    width +
+    '%" bgcolor="' +
+    color +
+    '" style="height:8px;line-height:8px;font-size:1px">&nbsp;</td><td width="' +
+    (100 - width) +
+    '%" style="height:8px;line-height:8px;font-size:1px">&nbsp;</td><td width="1"></td></tr>'
+  );
+}
+
+function buildSpeedMailHtml(speed, kind, isOwner) {
+  const rows = selectMailSpeedRows(speed, isOwner);
+  if (!rows.length) return "";
+  const config = getConfig();
+  const cards = rows
+    .map(function (item) {
+      const direction =
+        item.direction +
+        (item.route
+          ? " (" + item.route.start + "→" + item.route.end + ")"
+          : "");
+      const ratio =
+        item.ratio === null
+          ? "비교 자료 부족"
+          : "평소의 " + Math.round(item.ratio * 100) + "%";
+      const maximum = Math.max(
+        60,
+        Number(item.speed) || 0,
+        Number(item.baseline) || 0,
+      );
+      const pattern = getSpeedCommutePattern(item, kind, speed, config);
+      const patternText = pattern
+        ? speed.dayType +
+          " " +
+          pattern.hour +
+          "시 평소 " +
+          Math.round(pattern.speed) +
+          "km/h (출퇴근 시간대 기준)"
+        : "출퇴근 시간대 평소 패턴 비교 자료 부족";
+      const bars =
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">' +
+        mailSpeedBarRow(
+          "오늘 " + item.hour + "시",
+          item.speed,
+          "#2563eb",
+          maximum,
+        ) +
+        mailSpeedBarRow("평소", item.baseline, "#94a3b8", maximum) +
+        "</table>";
+      const related = (item.related || [])
+        .map(function (relatedItem) {
+          return (
+            '<div style="margin-top:5px;font-size:12px;color:#475569">관련 정보: ' +
+            (relatedItem.link
+              ? '<a href="' +
+                esc(relatedItem.link) +
+                '">' +
+                esc(relatedItem.summary) +
+                "</a>"
+              : esc(relatedItem.summary)) +
+            "</div>"
+          );
+        })
+        .join("");
+      return (
+        '<tr style="page-break-inside:avoid;break-inside:avoid"><td style="padding:11px;border:1px solid #e2e8f0;background:#ffffff">' +
+        mailSpeedStatusBadge(item.status) +
+        '<div style="margin-top:6px;font-size:15px;font-weight:bold;color:#172033">' +
+        esc(item.roadLabel) +
+        " · " +
+        esc(direction) +
+        "</div>" +
+        '<div style="margin-top:5px;color:#334155;font-size:13px">' +
+        item.hour +
+        "시 평균 " +
+        Math.round(item.speed) +
+        "km/h · " +
+        esc(ratio) +
+        (item.baseline
+          ? " (평소 " + Math.round(item.baseline) + "km/h)"
+          : "") +
+        "</div>" +
+        '<div style="margin-top:8px;color:#475569;font-size:12px">' +
+        esc(patternText) +
+        "</div>" +
+        bars +
+        related +
+        "</td></tr>"
+      );
+    })
+    .join("");
+  return (
+    cards +
+    '<tr><td style="padding:10px 4px;color:#64748b;font-size:12px">' +
+    "시간대별 집계 기준이며 최대 1시간 늦을 수 있습니다. 평소 대비 기준은 추정입니다. " +
+    '<a href="https://car.daegu.go.kr/board/speedStat" target="_blank" rel="noopener">속도정보 원문</a>' +
+    " · " +
+    '<a href="https://car.daegu.go.kr/metro/outbreak" target="_blank" rel="noopener">실시간 돌발정보</a>' +
+    "</td></tr>"
+  );
+}
+
+function buildMailText(kind, data, unsub, isOwner) {
   const lines = [
     "대구 출퇴근 교통 알리미",
     "",
@@ -6622,6 +9948,7 @@ function buildMailText(kind, data, unsub) {
       );
     });
   }
+  lines.push.apply(lines, buildSpeedMailText(kind, data.speed, isOwner));
   lines.push("", "오늘의 사고");
   if (data.news.length)
     data.news.forEach(function (item) {
@@ -6696,7 +10023,7 @@ function buildMailText(kind, data, unsub) {
   return lines.join("\n");
 }
 
-function buildMailHtml(kind, email, data) {
+function buildMailHtml(kind, email, data, isOwner) {
   data = data || getMainData();
   const entries = getSubscriberEntries();
   const subscriber = entries.find(function (entry) {
@@ -6710,6 +10037,7 @@ function buildMailHtml(kind, email, data) {
       return mailRecordCard(item, item.type);
     })
     .join("");
+  const speedCards = buildSpeedMailHtml(data.speed, kind, isOwner);
   const accidentCards = data.news
     .map(function (item) {
       return mailRecordCard(item, "사고");
@@ -6787,6 +10115,7 @@ function buildMailHtml(kind, email, data) {
     "</div></td></tr>" +
     '<tr><td style="padding:12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">' +
     section("지금의 교통상황 및 예정 통제", trafficCards) +
+    section("실시간 주요 교통상황", speedCards) +
     section(
       "오늘의 사고",
       accidentCards ||
@@ -6820,7 +10149,7 @@ function buildMailHtml(kind, email, data) {
         : "",
     ) +
     '</table></td></tr><tr><td style="padding:12px;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px">' +
-    "수집 시점 기준 정보이며 실시간이 아닙니다. " +
+    "수집 시점 기준 정보이며 실시간이 아닙니다. 평소 대비 기준은 추정입니다. " +
     (unsubscribe
       ? '<a href="' +
         esc(unsubscribe) +
@@ -6852,11 +10181,11 @@ function sendMail(email, kind, isTest, isOwner) {
     kind === "출근"
       ? "[자동] 출근 시간대 교통은 어떨까요?"
       : "[자동] 퇴근 시간대 교통은 어떨까요?";
-  const html = buildMailHtml(kind, email, data);
+  const html = buildMailHtml(kind, email, data, isOwner);
   const unsubscribe = subscriber
     ? buildUrl("unsubscribe", { token: subscriber.token })
     : "";
-  const text = buildMailText(kind, data, unsubscribe);
+  const text = buildMailText(kind, data, unsubscribe, isOwner);
   let attachments = [];
   const pdfSetting = isOwner ? cfg["PDF첨부_본인"] : cfg["PDF첨부_구독자"];
   if (pdfSetting === "Y") {
@@ -6918,6 +10247,7 @@ function buildSubscriptionConfirmationHtml(
   holiday,
   confirmUrl,
   unsubscribeUrl,
+  homeUrl,
 ) {
   const rows = [
     ["이메일", email],
@@ -6963,6 +10293,9 @@ function buildSubscriptionConfirmationHtml(
     '구독 후에는 아래 링크에서 언제든 해지할 수 있습니다.<br><a href="' +
     esc(unsubscribeUrl) +
     '" target="_top" style="color:#2563eb;word-break:break-all">구독 해지</a><br>' +
+    '<a href="' +
+    esc(homeUrl) +
+    '" target="_top" style="color:#2563eb">메인으로</a><br>' +
     "수집 정보는 이메일, 근무 요일, 발송 시간이며 출퇴근 알림 제공 목적으로만 사용합니다.</td></tr>" +
     "</table></td></tr></table></body></html>"
   );
@@ -6976,6 +10309,7 @@ function buildSubscriptionConfirmationText(
   holiday,
   confirmUrl,
   unsubscribeUrl,
+  homeUrl,
 ) {
   return [
     "대구 출퇴근 교통 알리미",
@@ -6994,6 +10328,7 @@ function buildSubscriptionConfirmationText(
     "버튼이나 주소가 열리지 않으면 위 주소를 복사해 브라우저에서 여세요.",
     "본인이 신청하지 않았다면 이 메일을 무시하셔도 됩니다.",
     "구독 해지: " + unsubscribeUrl,
+    "메인으로: " + homeUrl,
     "수집 정보는 이메일, 근무 요일, 발송 시간이며 알림 제공 목적으로만 사용합니다.",
   ].join("\n");
 }
@@ -7060,6 +10395,13 @@ function submitSubscribe(data) {
       }
     }
     const token = existing && existing.token ? existing.token : createToken();
+    const confirm = buildUrl("confirm", { token: token });
+    const unsubscribe = buildUrl("unsubscribe", { token: token });
+    const home = buildUrl("", {});
+    if (!validateWebAppLink(confirm, "구독 확인 메일") ||
+        !validateWebAppLink(unsubscribe, "구독 해지 메일") ||
+        !validateWebAppLink(home, "구독 메인 링크"))
+      throw new Error("웹앱URL 형식 오류로 구독 확인 메일을 보내지 않았습니다.");
     writeSubscriberRecord(
       {
         submittedAt:
@@ -7075,14 +10417,6 @@ function submitSubscribe(data) {
       },
       existing ? existing.rowNumber : null,
     );
-    const confirm = buildUrl("confirm", { token: token });
-    if (!confirm)
-      throw new Error(
-        "웹 앱 URL을 가져오지 못했습니다. 배포된 /exec URL을 config에 입력하세요.",
-      );
-    if (!isWebAppExecUrl(confirm.split("?")[0]))
-      throw new Error("확인 메일 링크가 배포된 /exec 주소가 아닙니다.");
-    const unsubscribe = buildUrl("unsubscribe", { token: token });
     logRun("link", "subscribe-confirm", 0, 0, redactTokenUrl(confirm));
     const html = buildSubscriptionConfirmationHtml(
       email,
@@ -7092,6 +10426,7 @@ function submitSubscribe(data) {
       !!data.holiday,
       confirm,
       unsubscribe,
+      home,
     );
     const text = buildSubscriptionConfirmationText(
       email,
@@ -7101,6 +10436,7 @@ function submitSubscribe(data) {
       !!data.holiday,
       confirm,
       unsubscribe,
+      home,
     );
     GmailApp.sendEmail(email, "[대구 출퇴근 교통 알리미] 구독 확인", text, {
       htmlBody: html,
@@ -7128,36 +10464,68 @@ function submitSubscribe(data) {
 
 function getWebAppUrl() {
   const cfg = getConfig();
-  const configured = String(cfg["웹앱URL"] || "")
-    .trim()
-    .replace(/\/+$/, "");
-  if (isWebAppExecUrl(configured)) return configured;
-  if (configured && !WEBAPP_URL_WARNED) {
-    WEBAPP_URL_WARNED = true;
-    const warning =
-      "config 웹앱URL이 배포 주소(/exec)가 아니므로 서비스 URL을 확인합니다: " +
-      configured;
-    console.warn("[getWebAppUrl] " + warning);
-    logRun("link", "웹 앱 URL 경고", 0, 0, warning);
+  const configured = String(cfg["웹앱URL"] || "");
+  let selected = configured;
+  let source = "config 웹앱URL";
+  if (!configured) {
+    source = "ScriptApp.getService().getUrl()";
+    try {
+      selected = String(ScriptApp.getService().getUrl() || "");
+    } catch (e) {
+      logRun("link", "웹앱URL 조회", 0, 0, source + " 실패: " + e.message);
+      return "";
+    }
   }
-  try {
-    const serviceUrl = String(ScriptApp.getService().getUrl() || "")
-      .trim()
-      .replace(/\/+$/, "");
-    if (isWebAppExecUrl(serviceUrl)) return serviceUrl;
-    const warning =
-      "Apps Script 서비스 URL이 /exec 배포 주소가 아닙니다: " + serviceUrl;
-    console.error("[getWebAppUrl] " + warning);
-    logRun("link", "웹 앱 URL 오류", 0, 0, warning);
-  } catch (e) {
-    console.error("[getWebAppUrl] " + e.message);
-    logRun("link", "웹 앱 URL 조회", 0, 0, e.message);
+  if (!WEBAPP_URL_SOURCE_LOGGED) {
+    WEBAPP_URL_SOURCE_LOGGED = true;
+    logRun("link", "웹앱URL 기준", 0, 0, "source=" + source + "; value=" + selected);
   }
-  return "";
+  return selected;
 }
 
 function isWebAppExecUrl(url) {
-  return /^https?:\/\/\S+\/exec$/.test(String(url || ""));
+  return /^https:\/\/script\.google\.com\/macros\/(?:a\/[^/]+\/)?s\/[A-Za-z0-9_-]+\/exec$/.test(
+    String(url || ""),
+  );
+}
+
+function isValidWebAppLink(url) {
+  const value = String(url || "");
+  return (
+    value === value.trim() &&
+    !/[\s"'<>]/.test(value) &&
+    !/\/dev(?:[/?#]|$)/i.test(value) &&
+    /^https:\/\/script\.google\.com\/macros\/(?:a\/[^/]+\/)?s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/.test(
+      value,
+    )
+  );
+}
+
+function reportWebAppUrlError(url, context) {
+  const value = String(url || "");
+  const detail = "웹앱URL 형식 오류 (" + context + "); 실제 값=[" + value + "]";
+  logRun("link", "웹앱URL 형식 오류", 0, 0, detail);
+  console.error("[webapp-url] " + detail);
+  if (WEBAPP_URL_WARNED) return;
+  WEBAPP_URL_WARNED = true;
+  const admin = String(getConfig()["관리자이메일"] || "").trim();
+  if (!admin) return;
+  try {
+    GmailApp.sendEmail(
+      admin,
+      "[대구 출퇴근 교통 알리미] 웹앱URL 형식 오류",
+      detail,
+    );
+    logRun("link", "웹앱URL 오류 관리자 알림", 1, 1, "관리자=" + admin);
+  } catch (e) {
+    logRun("link", "웹앱URL 관리자 알림 실패", 0, 0, e.message);
+  }
+}
+
+function validateWebAppLink(url, context) {
+  if (isValidWebAppLink(url)) return true;
+  reportWebAppUrlError(url, context || "unknown");
+  return false;
 }
 
 function buildUrl(page, params) {
@@ -7172,8 +10540,80 @@ function buildUrl(page, params) {
         encodeURIComponent(key) + "=" + encodeURIComponent(String(value)),
       );
   });
-  if (!query.length) return base;
-  return base + (base.indexOf("?") >= 0 ? "&" : "?") + query.join("&");
+  const url = query.length
+    ? base + (base.indexOf("?") >= 0 ? "&" : "?") + query.join("&")
+    : base;
+  return validateWebAppLink(url, "buildUrl:" + String(page || "main")) ? url : "";
+}
+
+function pingWebApp() {
+  const base = getWebAppUrl();
+  if (!validateWebAppLink(base, "pingWebApp")) {
+    return {
+      ok: false,
+      url: base,
+      reason: "웹앱URL 형식 오류",
+    };
+  }
+  const url = buildUrl("ping");
+  if (!validateWebAppLink(url, "pingWebApp request")) {
+    return { ok: false, url: url, reason: "웹앱URL 형식 오류" };
+  }
+  try {
+    const response = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      followRedirects: true,
+    });
+    const code = response.getResponseCode();
+    const body = response.getContentText("UTF-8").trim();
+    const appResponse = body === "OK\n대구 출퇴근 교통 알리미";
+    const deploymentError =
+      code === 404 || body.indexOf("현재 파일을 열 수 없습니다") >= 0;
+    const result = {
+      ok: code >= 200 && code < 300 && appResponse,
+      url: url,
+      status: code,
+      response: body.substring(0, 120),
+      reason: deploymentError
+        ? "웹앱URL이 현재 배포를 가리키지 않습니다"
+        : appResponse
+          ? "앱 응답 확인"
+          : "앱 ping 응답이 아닙니다",
+    };
+    logRun("link", "pingWebApp", result.ok ? 1 : 0, code, result.reason);
+    return result;
+  } catch (e) {
+    const result = {
+      ok: false,
+      url: url,
+      reason: "웹앱URL ping 실패: " + e.message,
+    };
+    logRun("link", "pingWebApp", 0, 0, result.reason);
+    return result;
+  }
+}
+
+function testBuildUrls() {
+  const cases = [
+    ["확인", buildUrl("confirm", { token: "TEST_TOKEN" })],
+    ["해지", buildUrl("unsubscribe", { token: "TEST_TOKEN" })],
+    ["메인", buildUrl("", {})],
+  ];
+  const results = cases.map(function (item) {
+    const result = {
+      type: item[0],
+      url: item[1],
+      valid: isValidWebAppLink(item[1]),
+    };
+    console.log("[testBuildUrls] " + JSON.stringify(result));
+    logRun("test", "testBuildUrls:" + item[0], result.valid ? 1 : 0, 0, item[1]);
+    return result;
+  });
+  return {
+    passed: results.filter(function (result) { return result.valid; }).length,
+    total: results.length,
+    results: results,
+  };
 }
 
 function redactTokenUrl(url) {
@@ -7217,6 +10657,10 @@ function doGet(e) {
     const page = params.page || "main";
     const token = params.token || "";
     console.log("[doGet] 페이지", page);
+    if (page === "ping")
+      return ContentService.createTextOutput(
+        "OK\n대구 출퇴근 교통 알리미",
+      ).setMimeType(ContentService.MimeType.TEXT);
     const webAppUrl = getWebAppUrl();
     if (page === "subscribe")
       logRun("link", "route:subscribe", 0, 0, buildUrl("subscribe"));
@@ -7264,6 +10708,9 @@ function doGet(e) {
     const t = HtmlService.createTemplateFromFile("index");
     t.webAppUrl = webAppUrl;
     t.subscribeUrl = buildUrl("subscribe");
+    const config = getConfig();
+    t.defaultInHour = normalizeConfiguredHour(config["본인출근발송시"], 7);
+    t.defaultOutHour = normalizeConfiguredHour(config["본인퇴근발송시"], 17);
     return t
       .evaluate()
       .setTitle("대구 출퇴근 교통 알리미")

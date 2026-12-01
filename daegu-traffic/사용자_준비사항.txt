@@ -5,12 +5,12 @@
   Set-Location "C:\Users\YJ\Desktop\출퇴근 교통알리미\appscripts\daegu-traffic"
   clasp push
 - Apps Script 배포 관리에서 웹 앱을 새 버전으로 업데이트합니다.
-- 실행 권한은 본인, 액세스 권한은 필요한 범위로 설정합니다.
+- 웹 앱 실행 권한은 나, 액세스 권한은 모든 사용자(익명 포함)로 설정합니다. appsscript.json도 executeAs=USER_DEPLOYING, access=ANYONE_ANONYMOUS인지 확인합니다.
 - 배포된 URL은 /exec 주소를 복사해 config의 웹앱URL에 입력합니다. 개발용 /dev URL은 사용하지 마세요.
 
 2. 시트 초기화와 기존 구독자 이관
 - Apps Script 편집기에서 setupSheets()를 한 번 실행하고 권한을 승인합니다.
-- config, keywords, analysis, analysis_rejects, quotes 탭을 자동으로 준비하고 분석용 기존 기록을 옮깁니다. 이관은 원본 시트별 최근 최대 500행까지이며, 오래된 사고·종료된 교통정보는 제외합니다.
+- config, keywords, analysis, analysis_rejects, analysis_audit, quotes, speed_hourly, speed_baseline, speed_roads 탭을 자동으로 준비하고 분석용 기존 기록을 옮깁니다. 이관은 원본 시트별 최근 최대 500행까지이며, 오래된 사고·종료된 교통정보는 제외합니다.
 - analysis_rejects에는 제외한 후보의 검토일시·출처·제목·링크·사유를 저장하며 최근 300건을 유지합니다.
 - 이관 한도 밖의 기록도 기존 원본 시트에는 그대로 남습니다. setupSheets() 실행이 오래 걸리지 않도록 분석 탭에는 현재·최근 정보만 가져옵니다.
 - subscribers의 기존 출근요일 값을 근무요일로 옮기고 퇴근요일 열은 제거합니다.
@@ -19,7 +19,7 @@
   신청일시 · 이메일 · 근무요일 · 출근시 · 퇴근시 · 공휴일수신 · 동의 · 상태 · 토큰
 - setupSheets()는 이전 mail_report 탭이 있으면 삭제합니다. 필요한 데이터가 있으면 먼저 백업하세요.
 - checkSetup()으로 필수 시트, 헤더, 설정값을 확인합니다.
-- 이번 수정은 analysis 헤더 누락·순서 불일치를 setupSheets()가 기존 열 이름에 맞춰 자동 보정합니다. checkSetup()은 빠진 열 이름과 순서 문제를 구체적으로 표시합니다.
+- setupSheets()는 analysis 헤더의 누락·순서 불일치를 기존 열 이름에 맞춰 보정합니다. 새 분석 열(해석기준, 기사 제목)도 추가되며, checkSetup()은 빠진 열과 순서 문제를 표시합니다.
 
 3. config 확인
 - 본인이메일, 관리자이메일, 보낸이이름을 확인합니다.
@@ -28,26 +28,32 @@
 - 수집주기분은 30(기본값) 또는 15로 설정합니다.
 - PDF첨부_본인은 Y, PDF첨부_구독자는 N이 기본값입니다.
 - 사고노출시간(기본 24시간), RSS최신허용시간(기본 24시간), 수집상세최대(기본 6건)를 확인합니다.
-- 소스 URL과 keywords 탭의 키워드·도로 사전을 수정할 수 있습니다. 새 도로명은 수집 본문에서 조건을 만족하면 자동 추가됩니다.
+- 속도분석사용은 기본 `Y`이며, 주요도로 설정은 기본 11개입니다. `probeSpeedRequest()`는 설치 후 한 번 실행해 공식 페이지 폼과 허용된 속도 조회 응답을 확인하세요. 속도 수집은 `runCollect()`에서 30분에 한 번, `runDaily()`에서 직전 28일 기준선을 하루 한 번 조회합니다. 속도 조회는 `https://car.daegu.go.kr/map/ajax/getYearlyFlowStats3`만 사용하며, 403·429 또는 응답 구조 변경을 감지하면 그날의 추가 속도 요청을 중단합니다.
+- 소스 URL과 keywords 탭의 키워드·도로 사전을 수정할 수 있습니다. 자동 학습 도로는 검증 전까지 사고 카드 판정에 사용하지 않습니다. 검증된 도로는 기본 도로 목록 또는 비고에 자동 학습 표시가 없는 수동 등록 항목입니다.
 - quote 탭 기본 문구는 직접 작성한 응원 문구이며 외부 명언을 가져오지 않습니다.
 
 4. 검사와 실제 수집·메일
-- testAnalysis()를 실행해 날짜·시간·사고 오탐·도로명·중복·예정 행사·돌발 페이지 파싱 등 인수 케이스를 검사합니다.
+- testFmtDate()를 실행해 문자열, Date, 잘못된 날짜 입력을 확인합니다. testBuildUrls(), testRenderCards(), testAnalysis()는 링크 형식, 카드 문자열, 사고 제목·검증 도로 오탐, 7개 행사 합성 사례를 검사합니다.
+- pingWebApp()을 실행해 설정된 /exec 주소의 실제 배포 응답을 확인합니다. 테스트용 주소가 아니라 config의 활성 배포 주소를 사용하세요.
+- auditRecall()을 실행해 최근 7일 행사·집회·통제·공사 기사의 판정 내역을 analysis_audit 탭에서 확인합니다. 상위 20건과 제외 사유는 실행 로그에도 표시됩니다.
+- repairAnalysis()를 실행해 최근 7일 analysis의 사고 행을 점검합니다. 제목에 사건 표현이 없거나 비사고·예방 기사이거나 검증 도로·구체 구간이 없으면 analysis_rejects에 사유를 남기고 행을 제외합니다. 유효한 사고 요약은 제목 사건 표현과 검증 도로 기준으로 갱신하며, 함수 반환값에 제외 건수와 사유별 집계가 표시됩니다.
 - probeOutbreakPage()를 실행해 공식 돌발 페이지의 실제 검색 폼, 표 열과 결과 행 원문을 로그에서 확인합니다.
 - testDoGetSubscribe()를 실행해 구독 템플릿 반환, 폼 렌더링, 스크립틀릿 치환, /exec?page=subscribe 주소를 확인합니다. 결과와 생성 주소는 실행 로그에 표시됩니다.
 - testSourceAccess()를 실행해 대구신문 사회 RSS·사건사고 목록, 매일신문 RSS, 영남일보 목록, 대구교통 돌발 페이지 등 실제 접속 상태를 확인합니다. 결과와 실패 이유는 실행 로그 및 run_log에 남습니다.
-- runCollect()을 실행해 교통 공지·진행 중 돌발정보·대구 사고·도로 통제 기사를 수집합니다. 반환값에 메일 미리보기, 단계별 필터 건수, 제외 건수, 소스별 결과, UrlFetch 횟수와 실행 시간이 포함됩니다.
-- runDaily()를 실행해 행사·법령을 수집합니다.
+- testSpeedAnalysis()를 실행해 속도 상태 분류, 결측·0 처리, 표본 부족, 휴일 기준선 및 시간 제한을 확인합니다.
+- runCollect()을 실행해 교통 공지·진행 중 돌발정보·대구 사고·도로 통제 기사와 속도정보를 수집합니다. 속도정보는 30분 간격으로 제한됩니다. 반환값과 run_log에 메일 미리보기, 단계별 필터 건수, 제외 건수, 소스별 결과, UrlFetch 횟수와 실행 시간이 포함됩니다. `speed_collect` 행의 양수·0·결측 셀 수와 비율도 확인하세요. analysis_rejects 상위 10건, analysis_audit 상위 20건, 홈페이지 주의사항 카드도 함께 확인합니다.
+- runDaily()를 실행해 행사·법령을 수집하고 직전 28일의 날짜별 속도정보로 평소 기준선을 갱신합니다. 기준선은 날짜마다 한 번씩 조회하므로 최대 28회의 허용 속도 요청이 발생합니다. `speed_daily` 행에서 조회한 날짜 수, 기준선 행 수, 결측·0 비율을 확인하세요.
 - sendTestMail()은 config의 본인이메일로 실제 출근 메일과 같은 HTML·본문·PDF 설정을 보냅니다. 실제 메일이 발송되므로 수신 주소와 PDF 설정을 먼저 확인하세요.
 - run_log에서 accident_filter, source/source_test, quota_metrics 행을 확인합니다.
 - getQuotaReport()은 runCollect, runHourly, runDaily의 실측 표본으로 하루 사용량을 추정합니다. runHourly/runDaily 표본이 없으면 하한 추정이므로 해당 작업도 실행된 뒤 다시 확인하세요.
+- 속도 조회의 정기 상한은 기준선 최대 28회와 현재 정보 최대 48회(30분 간격)입니다. 여기에 수동 `probeSpeedRequest()` 실행은 포함되지 않습니다. `speed_robots`, `speed_probe`, `speed_collect`, `speed_daily` 행에서 robots 판단과 작업별 실측 결과를 확인하세요.
 
 5. 트리거
 - installCollectTrigger()를 한 번 실행해 runCollect를 15분 또는 30분마다 등록합니다.
 - Apps Script 트리거 화면에서 runHourly를 매시간, runDaily를 매일 오전 5~6시 사이에 등록합니다.
 - 기존 트리거와 중복 등록하지 마세요. 설치 함수는 runCollect 트리거만 교체합니다.
 - runCollect는 교통·사고를 정기 수집하고, runHourly는 발송 전 최신 수집 여부를 확인하며, runDaily는 행사·법령을 수집합니다. 설치 후 세 트리거의 중복 여부와 주기를 확인하세요.
-- 이번 수정은 트리거 이름·주기를 바꾸지 않았습니다.
+- 이번 수정은 트리거 이름·주기를 바꾸지 않았습니다. 변경 배포 후 기존 트리거가 유지되는지 확인하고 중복 등록하지 마세요.
 
 6. 웹 앱과 구독 확인
 - clasp push 후 새 웹 앱 버전을 배포하고, 배포된 /exec 주소로 메인 페이지를 엽니다.
@@ -61,6 +67,10 @@
 - 브레이크뉴스 RSS는 최신 게시일을 검사해 오래된 피드는 수집에서 제외합니다.
 - 경북매일 robots.txt에 전체 경로 Disallow 규칙이 있어 자동 요청하지 않습니다. 대구교통포털·대구시 홈페이지는 정적 공고 구조가 확인되지 않아 수집하지 않습니다.
 - 확인 가능한 대구경찰청 집회 일정 URL이 없어 뉴스 기사에서 추출하는 방식만 사용합니다.
-- 수집 1회당 UrlFetch는 최대 28회, 상세 페이지는 config의 수집상세최대 이하로 제한하고 동일 호스트에는 최소 1초 간격을 둡니다. 15분 트리거 기준 상한은 하루 2,688회이며, 실제 사용량·계정 쿼터는 getQuotaReport()와 Apps Script 실행 내역에서 확인하세요.
+- 일반 소스 수집은 1회 최대 28회이며, 속도 조회는 별도 호출로 `runCollect()`당 최대 1회, `runDaily()`당 기준선 최대 28회입니다. `runCollect()`의 robots 확인 등으로 일반 소스 호출 상한을 먼저 사용할 수 있으므로 트리거당 전체 호출 상한은 속도 요청을 더해 계산합니다. 상세 페이지는 config의 수집상세최대 이하로 제한하고 동일 호스트에는 최소 1초 간격을 둡니다. 15분 트리거 기준 기존 일반 소스 상한은 하루 2,688회이며, 속도정보는 별도 최대 76회/일(현재 48회 + 기준선 28회)입니다. 실제 사용량·계정 쿼터는 getQuotaReport()와 Apps Script 실행 내역에서 확인하세요.
+- Apps Script 서버에는 브라우저의 URL 전역 객체를 사용할 수 없으므로 resolveUrl()은 문자열 규칙으로 상대 주소를 절대 주소로 변환합니다. testResolveUrl()로 루트·상대경로·프로토콜 생략·javascript 주소를 확인하세요.
+- 경북매일은 robots.txt 전체 차단 정책에 따라 수집처 목록과 config 기본값에서 제외합니다. 나머지 소스는 robots.txt를 사이트당 하루 1회 캐시해 판정하며, 차단된 소스만 건너뛰고 나머지는 계속 수집합니다.
+- 카드와 메일의 출처 링크는 개별 기사·공지 주소만 저장합니다. 목록 주소는 목록 링크 차단으로 run_log에 기록되며 analysis_rejects에는 넣지 않습니다.
+- setupSheets()는 config의 누락 항목만 기본 소스 주소로 채우고 사용자가 입력한 값을 덮어쓰지 않습니다. repairStoredLinks()를 실행하면 기존 시트의 상대 주소를 source 기준으로 다시 변환할 수 있습니다.
 - 메일이 스팸함으로 가는지 초기 발송 후 확인하고, 수집처 이용 조건을 주기적으로 점검하세요.
-- `runCollect()`·`runDaily()`의 외부 소스 실측과 `testDoGetSubscribe()`의 실제 GAS 템플릿 실행은 배포된 Apps Script에서 확인해야 합니다. 로컬 모의 검증만으로 실제 서비스 실행을 보증하지 않습니다.
+- `pingWebApp()`·`runCollect()`·`runDaily()`의 실제 배포 응답과 외부 소스 실측, `testDoGetSubscribe()`의 GAS 템플릿 실행은 배포된 Apps Script에서 확인해야 합니다. 로컬 모의 검증만으로 실제 서비스 실행을 보증하지 않습니다.
